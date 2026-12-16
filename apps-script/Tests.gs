@@ -137,13 +137,19 @@ function testPure() {
   assertEq_(stageWorkSec_(st, ps, '2026-12-15T10:00:00Z'), 30 * 60, 'етап 60 хв мінус пауза 30 хв');
   assertEq_(stageWorkSec_(st, [{ stage_id: 's1', started_at: '2026-12-15T09:50:00Z', ended_at: '' }], '2026-12-15T10:00:00Z'), 50 * 60, 'відкрита пауза');
   assertEq_(secBetween_('2026-12-15T09:00:00Z', '2026-12-15T09:00:42Z'), 42, 'secBetween_');
+  assertEq_(asText_('16.12.2026'), "'16.12.2026", 'дата як текст — з апострофом');
+  assertEq_(asText_('2026-12'), "'2026-12", 'місяць як текст — з апострофом');
+  assertEq_(asText_('2026-12-15T09:00:00Z'), "'2026-12-15T09:00:00Z", 'час як текст — з апострофом');
+  assertEq_(asText_('17'), "'17", 'число як текст — з апострофом');
+  assertEq_(asText_('Д17'), 'Д17', 'номер з літерою — без апострофа');
+  assertEq_(asText_('Поклейка плівки'), 'Поклейка плівки', 'звичайний текст — без апострофа');
   assertEq_(hashHex_('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'SHA-256');
   Logger.log('testPure: OK');
 }
 
 /** Лише читання журналів. Перевіряє, що в обох є вкладка з тими самими заголовками A–I. */
 function testJournal() {
-  SETTINGS_ = null;
+  clearConfig_();
   var sources = journalSources_();
   var res = sources.map(function (src) {
     var j = readJournalSheet_(src.url, src.month, src.label);
@@ -270,6 +276,11 @@ function testScenarioBody_() {
     errIs(call('start', { order_key: K1, stage_type: type1 }, A), 'validation', 'start без client_action_id');
     errIs(call('start', { order_key: K1, stage_type: OTHER, client_action_id: aid() }, A), 'validation', '«Інше» без тексту');
     errIs(call('start', { order_key: 'TEST/Д999', stage_type: type1, client_action_id: aid() }, A), 'not_found', 'немає в журналі');
+    ['pause', 'resume', 'finish', 'nextStage'].forEach(function (act) {
+      var r = call(act, { order_key: 'TEST/Д998', reason: reason, stage_type: type1, client_action_id: aid() }, A);
+      errIs(r, 'not_found', act + ' неіснуючого');
+      assertEq_(r.message, 'Замовлення не знайдено.', act + ': повідомлення «Замовлення не знайдено»');
+    });
 
     // 1. A: Почати K1
     var id1 = aid();
@@ -304,16 +315,23 @@ function testScenarioBody_() {
     errIs(call('nextStage', { order_key: K1, stage_type: type1, client_action_id: aid() }, A), 'bad_state', 'наступний етап на паузі');
 
     // 4. A: Почати K2, при цьому Продовжити K1 → busy
-    b = ok(call('start', { order_key: K2, stage_type: type1, client_action_id: aid() }, A), 'start K2');
+    // client_time: момент натискання береться, якщо він у межах ±2 хв, інакше — серверний час.
+    var pressed = new Date(Math.floor(Date.now() / 1000) * 1000 - 30000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    b = ok(call('start', { order_key: K2, stage_type: type1, client_time: pressed, client_action_id: aid() }, A), 'start K2');
     assertEq_(b.active.order_key, K2, 'K2 у роботі');
+    assertEq_(b.active.started_at, pressed, 'час старту = client_time (натискання 30 с тому)');
+    assert_(b.available === null || Array.isArray(b.available), 'available у відповіді дії — список або null');
     var busy = call('resume', { order_key: K1, client_action_id: aid() }, A);
     errIs(busy, 'busy', 'продовжити K1, поки K2 у роботі');
     assertEq_(busy.active_order_key, K2, 'busy вказує на K2');
     sleep();
 
     // 5. A: Завершити K2
-    b = ok(call('finish', { order_key: K2, client_action_id: aid() }, A), 'finish K2');
+    var tooOld = new Date(Date.now() - 10 * 60000).toISOString();
+    b = ok(call('finish', { order_key: K2, client_time: tooOld, client_action_id: aid() }, A), 'finish K2');
     assertEq_(b.active, null, 'K2 завершено');
+    var k2row = findOrder_(db_(), K2);
+    assert_(secBetween_(k2row.finished_at, nowIso_()) < 60, 'client_time 10 хв тому відкинуто — взято серверний час');
     errIs(call('nextStage', { order_key: K2, stage_type: type1, client_action_id: aid() }, A), 'bad_state', 'етап у завершеному');
     errIs(call('finish', { order_key: K2, client_action_id: aid() }, A), 'bad_state', 'завершити двічі');
     assert_(b.available.every(function (x) { return x.order_key !== K2; }), 'завершене не повертається в доступні');

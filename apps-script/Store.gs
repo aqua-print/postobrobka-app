@@ -24,7 +24,8 @@ var SCHEMA = {
   StageTypes: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   PauseReasons: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   Users: [['login', 't'], ['password_hash', 't'], ['salt', 't'], ['name', 't'], ['role', 't'], ['active', 'b']],
-  Settings: [['key', 't'], ['value', 't'], ['note', 't']]
+  Settings: [['key', 't'], ['value', 't'], ['note', 't']],
+  Perf: [['ts', 't'], ['login', 't'], ['kind', 't'], ['ms', 'n'], ['note', 't']]
 };
 
 var DEFAULT_STAGE_TYPES = [
@@ -123,19 +124,32 @@ function perfReport_() {
 }
 
 // ---------- Таблиця проєкту ----------
+//
+// У межах одного виклику: відкрита таблиця (BOOK_) і аркуші (SHEETS_) кешуються,
+// кожен аркуш читається ОДНИМ getValues(), а записи в db_() накопичуються і пишуться
+// блоками в db.commit() (кілька сусідніх рядків — одним setValues).
+
+var BOOK_ = null;
+var SHEETS_ = {};
 
 function ss_() {
+  if (BOOK_) return BOOK_;
   var ss = null;
   try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch (e) { ss = null; }
-  if (ss) return ss;
-  var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
-  if (!id) fail_('server', 'Таблицю проєкту не знайдено. Запустіть setup() з редактора таблиці.');
-  return SpreadsheetApp.openById(id);
+  if (!ss) {
+    var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+    if (!id) fail_('server', 'Таблицю проєкту не знайдено. Запустіть setup() з редактора таблиці.');
+    ss = SpreadsheetApp.openById(id);
+  }
+  BOOK_ = ss;
+  return ss;
 }
 
 function sheet_(name) {
+  if (SHEETS_[name]) return SHEETS_[name];
   var sh = ss_().getSheetByName(name);
   if (!sh) fail_('server', 'Немає аркуша «' + name + '». Запустіть setup().');
+  SHEETS_[name] = sh;
   return sh;
 }
 
@@ -145,42 +159,88 @@ function normCell_(v) {
   return v;
 }
 
-/** Читає аркуш у вигляді {sheet, headers, rows:[{_row, ...}]}. */
+function colTypes_(name) {
+  var types = {};
+  (SCHEMA[name] || []).forEach(function (c) { types[c[0]] = c[1]; });
+  return types;
+}
+
+/**
+ * Текст, схожий на дату чи число («2026-12», «16.12.2026», «2026-12-16T09:00:00Z»), пишемо з апострофом —
+ * інакше Таблиці перетворять його на дату (зі зсувом через часовий пояс) або число.
+ * Апостроф — лише ознака тексту, у значенні клітинки його немає.
+ */
+function asText_(v) {
+  if (typeof v !== 'string' || !v) return v;
+  return /^[\d\s.,:\/+\-TZ]+$/i.test(v) && /\d/.test(v) ? "'" + v : v;
+}
+
+/** Читає аркуш у вигляді {sheet, headers, rows:[{_row, ...}], lastRow}. Один виклик getValues(). */
 function readTable_(name) {
   return timed_('read:' + name, function () { return readTableRaw_(name); });
 }
 
 function readTableRaw_(name) {
   var sh = sheet_(name);
-  var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
-  if (lastRow < 1 || lastCol < 1) fail_('server', 'Аркуш «' + name + '» порожній. Запустіть setup().');
-  var values = sh.getRange(1, 1, lastRow, lastCol).getValues();
-  var headers = values[0].map(function (h) { return String(h).trim(); });
+  var values = sh.getDataRange().getValues();
+  if (!values.length || !values[0].length || values[0].join('') === '') fail_('server', 'Аркуш «' + name + '» порожній. Запустіть setup().');
+  if ((name === 'Stages' || name === 'Pauses') && CONFIG_) rememberRows_(name, values.length);
+  return tableFromValues_(name, sh, values[0], values.slice(1), 2, values.length);
+}
+
+/**
+ * Читає лише хвіст аркуша (рядки від fromRow) — для Stages і Pauses, що ростуть.
+ * headers — заголовки (з кешу), lastRow — останній рядок аркуша.
+ */
+function readTableTail_(name, headers, fromRow, lastRow) {
+  return timed_('read:' + name, function () {
+    var sh = sheet_(name);
+    var n = lastRow - fromRow + 1;
+    var values = n > 0 ? sh.getRange(fromRow, 1, n, headers.length).getValues() : [];
+    var t = tableFromValues_(name, sh, headers, values, fromRow, lastRow);
+    t.partialFrom = fromRow;
+    return t;
+  });
+}
+
+/** Запам'ятовує розмір Stages / Pauses (лише коли змінився помітно), щоб наступні виклики знали, чи читати хвіст. */
+function rememberRows_(name, n) {
+  var hint = CONFIG_.rowsHint || {};
+  var old = hint[name] || 0;
+  if (Math.abs(n - old) < 200 && !(n >= 2500 && old < 2500)) return;
+  hint[name] = n;
+  CONFIG_.rowsHint = hint;
+  try { CacheService.getScriptCache().put(HINT_KEY, JSON.stringify(hint), 21600); } catch (e) { /* ок */ }
+}
+
+function tableFromValues_(name, sh, headerRow, dataRows, firstRowNum, lastRow) {
+  var headers = headerRow.map(function (h) { return String(h).trim(); });
   var missing = (SCHEMA[name] || []).map(function (c) { return c[0]; }).filter(function (c) { return headers.indexOf(c) < 0; });
   if (missing.length) fail_('server', 'На аркуші «' + name + '» немає стовпців ' + missing.join(', ') + '. Запустіть «Постобробка → Налаштувати аркуші (setup)».');
   var rows = [];
-  for (var i = 1; i < values.length; i++) {
-    var r = values[i];
+  for (var i = 0; i < dataRows.length; i++) {
+    var r = dataRows[i];
     var empty = true;
     for (var j = 0; j < r.length; j++) { if (r[j] !== '' && r[j] !== null) { empty = false; break; } }
     if (empty) continue;
-    var obj = { _row: i + 1 };
+    var obj = { _row: firstRowNum + i };
     for (var k = 0; k < headers.length; k++) if (headers[k]) obj[headers[k]] = normCell_(r[k]);
     rows.push(obj);
   }
-  return { name: name, sheet: sh, headers: headers, rows: rows };
+  return { name: name, sheet: sh, headers: headers, rows: rows, lastRow: Math.max(lastRow, 1), deferred: false, dirty: {} };
 }
 
 function rowValues_(table, obj) {
+  var types = colTypes_(table.name);
   return table.headers.map(function (h) {
     var v = h ? obj[h] : '';
-    return v == null ? '' : v;
+    if (v == null) return '';
+    return types[h] === 't' ? asText_(String(v)) : v;
   });
 }
 
 function rowFormats_(table) {
-  var types = {};
-  (SCHEMA[table.name] || []).forEach(function (c) { types[c[0]] = c[1]; });
+  var types = colTypes_(table.name);
   return table.headers.map(function (h) {
     var t = types[h];
     return t === 'n' ? '0' : t === 'b' ? 'General' : '@';
@@ -188,14 +248,16 @@ function rowFormats_(table) {
 }
 
 function appendRow_(table, obj) {
-  var t0 = Date.now();
-  var row = table.sheet.getLastRow() + 1;
-  var range = table.sheet.getRange(row, 1, 1, table.headers.length);
-  range.setNumberFormats([rowFormats_(table)]);
-  range.setValues([rowValues_(table, obj)]);
-  var copy = { _row: row };
+  var copy = { _row: table.lastRow + 1 };
   table.headers.forEach(function (h) { if (h) copy[h] = obj[h] == null ? '' : obj[h]; });
   table.rows.push(copy);
+  table.lastRow = copy._row;
+  if (table.deferred) { table.dirty[copy._row] = copy; table.appended = true; return copy; }
+  var t0 = Date.now();
+  ensureCapacity_(table, copy._row);
+  var range = table.sheet.getRange(copy._row, 1, 1, table.headers.length);
+  range.setNumberFormats([rowFormats_(table)]);
+  range.setValues([rowValues_(table, copy)]);
   perfAdd_('write:' + table.name, Date.now() - t0);
   return copy;
 }
@@ -206,17 +268,62 @@ function updateRow_(table, rowObj, patch) {
     if (rowObj[k] !== patch[k]) { rowObj[k] = patch[k]; changed = true; }
   });
   if (!changed) return rowObj;
+  if (table.deferred) { table.dirty[rowObj._row] = rowObj; return rowObj; }
   var t0 = Date.now();
   table.sheet.getRange(rowObj._row, 1, 1, table.headers.length).setValues([rowValues_(table, rowObj)]);
   perfAdd_('write:' + table.name, Date.now() - t0);
   return rowObj;
 }
 
-/** Ліниво читає аркуші в межах одного запиту. */
+/** Якщо рядків на аркуші не вистачає — додає 500 (з форматами стовпців). */
+function ensureCapacity_(table, upToRow) {
+  var max = table.sheet.getMaxRows();
+  if (upToRow <= max) return;
+  var add = Math.max(500, upToRow - max);
+  table.sheet.insertRowsAfter(max, add);
+  table.sheet.getRange(max + 1, 1, add, table.headers.length).setNumberFormats(
+    Array.apply(null, Array(add)).map(function () { return rowFormats_(table); }));
+}
+
+/** Пише накопичені зміни таблиці: сусідні рядки (проміжок ≤ 3) — одним setValues. */
+function commitTable_(table) {
+  var nums = Object.keys(table.dirty).map(Number).sort(function (a, b) { return a - b; });
+  if (!nums.length) return;
+  var t0 = Date.now();
+  if (table.appended) ensureCapacity_(table, nums[nums.length - 1]);
+  var byRow = {};
+  table.rows.forEach(function (r) { byRow[r._row] = r; });
+  var blocks = [], cur = [nums[0], nums[0]];
+  for (var i = 1; i < nums.length; i++) {
+    if (nums[i] - cur[1] <= 3) cur[1] = nums[i];
+    else { blocks.push(cur); cur = [nums[i], nums[i]]; }
+  }
+  blocks.push(cur);
+  blocks.forEach(function (b) {
+    var vals = [];
+    for (var r = b[0]; r <= b[1]; r++) vals.push(byRow[r] ? rowValues_(table, byRow[r]) : table.headers.map(function () { return ''; }));
+    table.sheet.getRange(b[0], 1, vals.length, table.headers.length).setValues(vals);
+  });
+  table.dirty = {};
+  table.appended = false;
+  perfAdd_('write:' + table.name, Date.now() - t0);
+}
+
+/**
+ * Аркуші в межах одного виклику: читаються один раз, зміни пишуться в commit().
+ * opts.tail = {Stages: fromRow, Pauses: fromRow} — читати лише хвіст цих аркушів.
+ */
 function db_() {
   var cache = {};
   return {
-    t: function (name) { return cache[name] || (cache[name] = readTable_(name)); }
+    t: function (name) {
+      if (!cache[name]) { cache[name] = readTable_(name); cache[name].deferred = true; }
+      return cache[name];
+    },
+    set: function (name, table) { table.deferred = true; cache[name] = table; },
+    has: function (name) { return !!cache[name]; },
+    commit: function () { Object.keys(cache).forEach(function (n) { commitTable_(cache[n]); }); },
+    forget: function (name) { delete cache[name]; }
   };
 }
 
@@ -236,18 +343,46 @@ function withLock_(fn) {
 
 // ---------- Налаштування ----------
 
-var SETTINGS_ = null;
+// Налаштування, довідники етапів і причин, заголовки Stages/Pauses — у CacheService на 60 с
+// (ручні зміни в аркушах Settings / StageTypes / PauseReasons підхоплюються не пізніше ніж за хвилину).
+var CONFIG_ = null;
+var CONFIG_KEY = 'cfg_v2';
+var HINT_KEY = 'rows_hint_v1'; // скільки рядків у Stages / Pauses (щоб знати, чи читати лише хвіст)
+var CONFIG_SECONDS = 60;
 
-function getSettings_() {
-  if (SETTINGS_) return SETTINGS_;
+function getConfig_() {
+  if (CONFIG_) return CONFIG_;
+  var cache = CacheService.getScriptCache();
+  var all = timed_('cfg_cache', function () { return cache.getAll([CONFIG_KEY, HINT_KEY]); });
+  var hint = {};
+  try { hint = all[HINT_KEY] ? JSON.parse(all[HINT_KEY]) : {}; } catch (e) { hint = {}; }
+  if (all[CONFIG_KEY]) {
+    try { CONFIG_ = JSON.parse(all[CONFIG_KEY]); CONFIG_.rowsHint = hint; return CONFIG_; } catch (e) { /* читаємо заново */ }
+  }
   var s = {};
   defaultSettings_().forEach(function (d) { s[d[0]] = d[1]; });
   readTable_('Settings').rows.forEach(function (r) {
     var k = str_(r.key);
     if (k) s[k] = str_(r.value);
   });
-  SETTINGS_ = s;
-  return s;
+  var headers = {};
+  ['Stages', 'Pauses'].forEach(function (n) {
+    var sh = sheet_(n);
+    headers[n] = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+  });
+  CONFIG_ = { settings: s, stageTypes: listFromTable_(readTable_('StageTypes')), pauseReasons: listFromTable_(readTable_('PauseReasons')), headers: headers };
+  try { cache.put(CONFIG_KEY, JSON.stringify(CONFIG_), CONFIG_SECONDS); } catch (e) { /* без кешу */ }
+  CONFIG_.rowsHint = hint;
+  return CONFIG_;
+}
+
+function clearConfig_() {
+  CONFIG_ = null;
+  try { CacheService.getScriptCache().remove(CONFIG_KEY); } catch (e) { /* ок */ }
+}
+
+function getSettings_() {
+  return getConfig_().settings;
 }
 
 function getSetting_(key) {
@@ -259,7 +394,7 @@ function setSetting_(key, value) {
   var row = t.rows.filter(function (r) { return str_(r.key) === key; })[0];
   if (row) updateRow_(t, row, { value: String(value) });
   else appendRow_(t, { key: key, value: String(value), note: '' });
-  SETTINGS_ = null;
+  clearConfig_();
 }
 
 // ---------- setup() ----------
@@ -304,7 +439,7 @@ function setup() {
   defaultSettings_().forEach(function (d) {
     if (!have[d[0]]) { appendRow_(st, { key: d[0], value: d[1], note: d[2] }); log.push('Settings: додано ' + d[0]); }
   });
-  SETTINGS_ = null;
+  clearConfig_();
 
   // Прибрати порожній стартовий аркуш («Аркуш1» / «Sheet1»), якщо він є.
   ss.getSheets().forEach(function (sh) {
@@ -337,8 +472,13 @@ function seedList_(name, values, log) {
   log.push(name + ': додано стартові значення');
 }
 
+/** Активні значення довідника (StageTypes / PauseReasons) — з кешу налаштувань. */
 function activeList_(db, name) {
-  return db.t(name).rows
+  return name === 'StageTypes' ? getConfig_().stageTypes : getConfig_().pauseReasons;
+}
+
+function listFromTable_(t) {
+  return t.rows
     .filter(function (r) { return str_(r.name) && bool_(r.active) && str_(r.name) !== OTHER; })
     .sort(function (a, b) { return num_(a.sort) - num_(b.sort) || String(a.name).localeCompare(String(b.name), 'uk'); })
     .map(function (r) { return str_(r.name); });

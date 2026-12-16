@@ -1,6 +1,6 @@
 // Локальна перевірка коду Apps Script без Google (імітація — tools/gas-mock.mjs).
 // Запуск: node tools/gas-local-test.mjs   (без npm-залежностей)
-import { ctx, g, post, project, dec, nov, props, journalWrites } from './gas-mock.mjs';
+import { ctx, g, post, project, dec, nov, props, journalWrites, cache } from './gas-mock.mjs';
 
 // ---------- Запуск ----------
 let failed = 0;
@@ -114,9 +114,73 @@ step('cleanupSessions прибирає прострочені', () => {
   assert(!props.has('sess_' + 'f'.repeat(64)), 'немає');
 });
 
+step('вхід одразу повертає головний екран; журнал не відкривається в діях', () => {
+  g(`addUser('perf_w', 'perf-pass-123', 'Замір', 'worker')`);
+  const l = post({ action: 'login', login: 'perf_w', password: 'perf-pass-123' });
+  assert(l.ok && l.data.board && Array.isArray(l.data.board.available) && l.data.board.stageTypes.length, 'board у відповіді входу');
+  assert(typeof l.srv_ms === 'number', 'srv_ms у відповіді');
+  const t = l.data.token;
+  const opened = () => dec.opened || 0;
+  // Журнал у кеші → дія його не відкриває. Кеш журналу зник → дія все одно не відкриває, available = null.
+  const k = [...cache.keys ? cache.keys() : []];
+  g(`CacheService.getScriptCache().remove(journalCacheKey_())`);
+  const before = g('JSON.stringify(TEST_JOURNAL_ || null)');
+  assert(before === 'null', 'тест без підміни журналу');
+  const K = l.data.board.available[0].order_key;
+  const p = post({ action: 'start', token: t, order_key: K, stage_type: 'Поклейка плівки', client_action_id: 'perf1' });
+  assert(p.ok, 'start: ' + JSON.stringify(p).slice(0, 200));
+  g(`CacheService.getScriptCache().remove(journalCacheKey_())`);
+  const q = post({ action: 'pause', token: t, order_key: K, reason: l.data.board.pauseReasons[0], client_action_id: 'perf2', timing: true, client: 'v3' });
+  assert(q.ok && q.data.available === null, 'pause без кешу журналу: available = null (сайт лишає свій список)');
+  assert(!Object.keys(q.perf.ms).some((x) => x === 'journal_read'), 'pause не читає журнал: ' + JSON.stringify(q.perf.ms));
+  assert(!('board' in q.perf.ms) || q.perf.ms.lock_held !== undefined, 'board збирається');
+  post({ action: 'finish', token: t, order_key: K, client_action_id: 'perf3' });
+  g(`resetOrder_('${K}')`);
+});
+
+step('великий Stages: getBoard читає лише хвіст і бачить усе потрібне', () => {
+  g(`(function () {
+    var t = readTable_('Stages'); t.deferred = true;
+    for (var i = 0; i < 3000; i++) appendRow_(t, { stage_id: 'old' + i, order_key: '2026-10/Д' + i, run_id: 'r' + i, seq: 1, stage_type: 'Поклейка плівки',
+      started_at: '2026-10-01T09:00:00Z', ended_at: '2026-10-01T10:00:00Z', work_sec: 3600, worker: 'x', comment: '' });
+    commitTable_(t);
+    clearConfig_();
+    CacheService.getScriptCache().remove(HINT_KEY);
+  })()`);
+  const l = post({ action: 'login', login: 'perf_w', password: 'perf-pass-123' });
+  const t = l.data.token;
+  const K = l.data.board.available[0].order_key;
+  post({ action: 'getBoard', token: t }); // перший виклик повністю читає і запам'ятовує розмір
+  const s = post({ action: 'start', token: t, order_key: K, stage_type: 'Поклейка плівки', client_action_id: 'big1' });
+  assert(s.ok && s.data.active && s.data.active.order_key === K, 'start на великому аркуші: ' + JSON.stringify(s).slice(0, 200));
+  const b = post({ action: 'getBoard', token: t, timing: true });
+  assert(b.ok && b.data.active && b.data.active.stage && b.data.active.stage.seq === 1, 'активне замовлення з етапом видно');
+  assert(b.perf.n['lastRow:Stages'] === 1, 'Stages читається хвостом: ' + JSON.stringify(b.perf.n));
+  const d = post({ action: 'finish', token: t, order_key: K, client_action_id: 'big2' });
+  assert(d.ok && !d.data.active, 'finish на великому аркуші');
+  const rows = project.getSheetByName('Stages').data.filter((r) => r[1] === K);
+  assert(rows.length === 1 && rows[0].some((v) => /^\d{4}-\d\d-\d\dT/.test(String(v))), 'етап записано, час — текстом без апострофа');
+  assert(!rows[0].some((v) => String(v).startsWith("'")), 'апостроф не потрапив у значення');
+  g(`resetOrder_('${K}')`);
+});
+
+step('perf.log пише заміри, perfReport рахує медіану', () => {
+  const l = post({ action: 'login', login: 'perf_w', password: 'perf-pass-123', with_board: false });
+  assert(!l.data.board, 'with_board: false — без board');
+  const now = Date.now();
+  const marks = [100, 200, 300, 400, 90000].map((ms, i) => ({ k: 'open', ms, t: now - i * 1000, note: 'v2' }));
+  const r = post({ action: 'perf.log', token: l.data.token, marks });
+  assert(r.ok && r.data.saved === 5, 'записано 5: ' + JSON.stringify(r));
+  const out = g('perfReport()');
+  const row = out.find((x) => x[0] === 'open  [v2]');
+  assert(row && row[1] === 4 && row[2] === 200 && row[4] === 400, 'медіана 200, макс 400, 90 с відкинуто: ' + JSON.stringify(row));
+  const ts = project.getSheetByName('Perf').data[1][0];
+  assert(typeof ts === 'string' && /^\d{4}-\d\d-\d\dT/.test(ts), 'час записано текстом: ' + ts);
+});
+
 step('rotateJournal', () => {
   g(`rotateJournal('https://docs.google.com/spreadsheets/d/JAN/edit', '2027-01')`);
-  const s = g('SETTINGS_ = null; getSettings_()');
+  const s = g('clearConfig_(); getSettings_()');
   assert(s.journal_previous_month === '2026-12' && s.journal_current_month === '2027-01', 'місяці');
   assert(s.journal_previous_url.includes('DEC'), 'url');
 });

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { g, post, postRaw, dec } from './gas-mock.mjs';
 
 const PORT = Number(process.env.PORT || 8787);
-const webRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const webRoot = process.env.WEB_DIR ? path.resolve(process.env.WEB_DIR) : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 
 // ---------- Тестові дані ----------
 g('setup()');
@@ -53,6 +53,7 @@ g(`(function () {
     started_at: t(190), ended_at: '', duration_sec: '', worker: 'Олена', resumed_by: '' });
   updateRow_(db.t('Orders'), o, { current_stage_id: 's17-3' });
   recalc_(db, o.order_key);
+  if (db.commit) db.commit();
 })()`);
 const tokens = {};
 for (const u of ['ivan', 'olena', 'admin']) tokens[u] = post({ action: 'login', login: u, password: PASS }).data.token;
@@ -85,7 +86,9 @@ window.DASHBOARD_URL = '#dashboard';
 })();
 `;
 let offline = false;
-const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+let delayMs = Number(process.env.API_DELAY_MS || 600); // як Apps Script: відповідь не миттєва
+const apiLog = []; // дії, що прийшли на /api (для перевірки «один виклик»)
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -93,6 +96,13 @@ http.createServer((req, res) => {
   if (url.pathname === '/__dev/offline') {
     offline = url.searchParams.get('on') === '1';
     res.writeHead(200); res.end(String(offline));
+    return;
+  }
+  // Затримка відповіді сервера: /__dev/delay?ms=3000. Журнал викликів: /__dev/calls (і ?reset=1).
+  if (url.pathname === '/__dev/delay') { delayMs = Number(url.searchParams.get('ms')) || 0; res.writeHead(200); res.end(String(delayMs)); return; }
+  if (url.pathname === '/__dev/calls') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(apiLog));
+    if (url.searchParams.get('reset')) apiLog.length = 0;
     return;
   }
   if (url.pathname === '/api' && req.method === 'POST' && offline) {
@@ -103,7 +113,8 @@ http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
-      const delay = Number(process.env.API_DELAY_MS || 600); // як Apps Script: відповідь не миттєва
+      try { apiLog.push(JSON.parse(body).action); } catch (e) { apiLog.push('?'); }
+      const delay = delayMs;
       setTimeout(() => {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(postRaw(body));

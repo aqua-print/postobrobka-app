@@ -74,7 +74,12 @@ function login_(req) {
   };
   var token = newToken_();
   PropertiesService.getScriptProperties().setProperty(SESSION_PREFIX + hashHex_(token), JSON.stringify(sess));
-  return { token: token, name: sess.name, role: sess.role, expires_at: sess.expires_at };
+  var out = { token: token, name: sess.name, role: sess.role, expires_at: sess.expires_at };
+  // Один виклик на вхід: одразу й головний екран (для ролей застосунку). Помилка тут вхід не скасовує.
+  if (req.with_board !== false && (role === 'worker' || role === 'admin')) {
+    try { out.board = apiGetBoard_({}, sess); } catch (e) { out.boardError = e && e.message ? e.message : 'Не вдалося завантажити дані'; }
+  }
+  return out;
 }
 
 /** Повертає сесію {login, name, role, expires_at} або кидає помилку auth. */

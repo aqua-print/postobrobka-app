@@ -7,7 +7,15 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps-script');
+const root = process.env.APPS_SCRIPT_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps-script');
+
+// Лічильник звернень до сервісів Google (кожне в Apps Script — окремий запит до бекенду).
+export const calls = {};
+const count = (k) => { calls[k] = (calls[k] || 0) + 1; };
+export const resetCalls = () => { Object.keys(calls).forEach((k) => delete calls[k]); };
+function counted(obj, name, methods) {
+  methods.forEach((m) => { const f = obj.prototype[m]; obj.prototype[m] = function (...a) { count(name + '.' + m); return f.apply(this, a); }; });
+}
 
 // ---------- Імітація таблиць ----------
 class Range {
@@ -27,7 +35,8 @@ class Range {
     vals.forEach((row, i) => {
       const ri = this.r - 1 + i;
       while (this.sheet.data.length <= ri) this.sheet.data.push([]);
-      row.forEach((v, j) => { this.sheet.data[ri][this.c - 1 + j] = v; });
+      // Як у Таблицях: апостроф на початку — лише ознака тексту, у значення не потрапляє.
+      row.forEach((v, j) => { this.sheet.data[ri][this.c - 1 + j] = typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v; });
     });
     return this;
   }
@@ -48,10 +57,13 @@ class Sheet {
     this.data.forEach((r) => (r || []).forEach((v, j) => { if (v !== '' && v != null) m = Math.max(m, j + 1); }));
     return m;
   }
-  getMaxRows() { return Math.max(1000, this.data.length); }
+  getMaxRows() { return this.maxRows || (this.maxRows = 1000); }
+  insertRowsAfter(after, n) { this.maxRows = (this.maxRows || 1000) + n; }
+  deleteRows(r, n) { this.data.splice(r - 1, n); }
   getRange(r, c, nr, nc) { return new Range(this, r, c, nr, nc); }
-  getDataRange() { return new Range(this, 1, 1, this.getLastRow(), this.getLastColumn()); }
+  getDataRange() { return new Range(this, 1, 1, Sheet.prototype._lr.call(this), Sheet.prototype._lc.call(this)); }
   setFrozenRows() {}
+  clearContents() { this.data = []; return this; }
   deleteRow(r) { this.data.splice(r - 1, 1); }
 }
 class Spreadsheet {
@@ -98,6 +110,7 @@ function makeStore() {
     get: (k) => { const e = m.get(k); if (!e) return null; if (e.exp && e.exp < Date.now()) { m.delete(k); return null; } return e.v; },
     put: (k, v, ttl) => { if (k.length > 250) throw new Error('cache key too long'); if (String(v).length > 100000) throw new Error('too big'); m.set(k, { v: String(v), exp: ttl ? Date.now() + ttl * 1000 : 0 }); },
     remove: (k) => m.delete(k),
+    getAll: (keys) => { const o = {}; keys.forEach((k) => { const e = m.get(k); if (e && !(e.exp && e.exp < Date.now())) o[k] = e.v; }); return o; },
     clear: () => m.clear()
   };
 }
@@ -150,11 +163,26 @@ const ctx = {
   }
 };
 vm.createContext(ctx);
-for (const f of ['Store.gs', 'Main.gs', 'Auth.gs', 'Journal.gs', 'Work.gs', 'Tests.gs']) {
+for (const f of fs.readdirSync(root).filter((x) => x.endsWith('.gs')).sort()) {
   vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f });
 }
 const g = (code) => vm.runInContext(code, ctx);
 
-export const post = (obj) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(obj) } }).getContent());
-export const postRaw = (body) => ctx.doPost({ postData: { contents: body } }).getContent();
+// Як у справжньому Apps Script: кожен виклик Web App — новий запуск, модульні змінні порожні.
+function freshRun() {
+  for (const [k, v] of [['CONFIG_', null], ['BOOK_', null], ['SHEETS_', {}], ['PERF_', null], ['TEST_MODE_', false], ['TEST_JOURNAL_EXTRA_', null]]) {
+    if (k in ctx) ctx[k] = v;
+  }
+}
+export const post = (obj) => { freshRun(); return JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(obj) } }).getContent()); };
+export const postRaw = (body) => { freshRun(); return ctx.doPost({ postData: { contents: body } }).getContent(); };
 export { ctx, g, project, dec, nov, props, cache, journalWrites };
+
+Sheet.prototype._lr = Sheet.prototype.getLastRow; Sheet.prototype._lc = Sheet.prototype.getLastColumn;
+counted(Range, 'Range', ['getValues', 'getDisplayValues', 'setValues', 'setValue', 'setNumberFormat', 'setNumberFormats']);
+counted(Sheet, 'Sheet', ['getLastRow', 'getLastColumn', 'getMaxRows', 'getDataRange', 'deleteRow', 'deleteRows', 'insertRowsAfter']);
+counted(Spreadsheet, 'Spreadsheet', ['getSheetByName', 'getSheets']);
+for (const k of ['get', 'put', 'remove', 'getAll']) { const f = cache[k]; cache[k] = (...a) => { count('Cache.' + k); return f(...a); }; }
+const _sp = ctx.PropertiesService.getScriptProperties;
+ctx.PropertiesService.getScriptProperties = () => { const p = _sp(); return new Proxy(p, { get: (o, k) => (typeof o[k] === 'function' ? (...a) => { count('Props.' + String(k)); return o[k](...a); } : o[k]) }); };
+for (const k of ['openByUrl', 'getActiveSpreadsheet', 'flush']) { const f = ctx.SpreadsheetApp[k]; ctx.SpreadsheetApp[k] = (...a) => { count('SpreadsheetApp.' + k); return f(...a); }; }

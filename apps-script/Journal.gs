@@ -158,12 +158,26 @@ function journalCacheKey_() {
  */
 function getJournal_(force) {
   if (TEST_JOURNAL_) return TEST_JOURNAL_;
-  var r = getJournalBase_(force);
+  return withBenchOrders_(getJournalBase_(force));
+}
+
+function withBenchOrders_(r) {
   if (!TEST_JOURNAL_EXTRA_) return r;
   var orders = {};
   Object.keys(r.orders).forEach(function (k) { orders[k] = r.orders[k]; });
   Object.keys(TEST_JOURNAL_EXTRA_).forEach(function (k) { orders[k] = TEST_JOURNAL_EXTRA_[k]; });
   return { orders: orders, currentMonth: r.currentMonth };
+}
+
+/** Журнал лише з кешу (без відкриття таблиць журналу). null — якщо в кеші немає. */
+function peekJournal_() {
+  if (TEST_JOURNAL_) return { orders: TEST_JOURNAL_.orders, currentMonth: TEST_JOURNAL_.currentMonth, error: null };
+  var hit = timed_('journal_cache', function () { return CacheService.getScriptCache().get(journalCacheKey_()); });
+  if (!hit) return null;
+  var r;
+  try { r = JSON.parse(hit); } catch (e) { return null; }
+  r = withBenchOrders_(r);
+  return { orders: r.orders, currentMonth: r.currentMonth, error: null };
 }
 
 function getJournalBase_(force) {

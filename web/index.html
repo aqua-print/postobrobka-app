@@ -16,6 +16,12 @@
     // Тема до першого малювання, щоб не блимало.
     (function () { try { var t = localStorage.getItem('postobrobka_theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
   </script>
+  <!-- Запит головного екрана стартує тут, ще до шрифтів і app.js: кожен виклик сервера ~2 с. -->
+  <script src="config.js"></script>
+  <script src="api.js"></script>
+  <script>window.__BOARD__ = Api.boot();</script>
+  <link rel="preconnect" href="https://script.google.com">
+  <link rel="preconnect" href="https://script.googleusercontent.com">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap">
@@ -97,8 +103,6 @@
     <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div>
   </div>
 
-  <script src="config.js"></script>
-  <script src="api.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

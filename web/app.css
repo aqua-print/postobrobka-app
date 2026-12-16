@@ -275,3 +275,7 @@
 .theme-icon svg { width: 22px; height: 22px; }
 
 .sheet__title:focus { outline: none; }
+
+/* Дія зберігається у фоні: екран уже змінився, інші кнопки дій неактивні до відповіді. */
+body.is-pending #board [data-act] { opacity: .55; pointer-events: none; }
+body.is-pending #btn-refresh svg { animation: spin .8s linear infinite; }

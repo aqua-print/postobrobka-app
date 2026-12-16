@@ -69,8 +69,12 @@ const click = (sel) => ev(`(function(){var e=document.querySelector(${JSON.strin
 const clickText = (sel, text) => ev(`(function(){var e=[].slice.call(document.querySelectorAll(${JSON.stringify(sel)})).filter(function(x){return x.textContent.indexOf(${JSON.stringify(text)})>=0;})[0]; if(!e) throw new Error('немає ' + ${JSON.stringify(sel + ' / ' + text)}); e.click(); return true;})()`);
 const text = (sel) => ev(`(document.querySelector(${JSON.stringify(sel)})||{}).textContent||''`);
 const sheetOpen = `!document.getElementById('sheet-root').hidden`;
-const sheetClosed = `document.getElementById('sheet-root').hidden`;
+// Вікно закрите і дія збережена (поки дія зберігається, інші кнопки заблоковані).
+const sheetClosed = `document.getElementById('sheet-root').hidden && !document.body.classList.contains('is-pending')`;
 const boardIdle = `!document.getElementById('btn-refresh').classList.contains('is-loading')`;
+
+const calls = async (reset) => (await fetch(BASE + '/__dev/calls' + (reset ? '?reset=1' : ''))).json();
+const setDelay = (ms) => fetch(BASE + '/__dev/delay?ms=' + ms);
 
 let failed = 0;
 async function step(name, fn) {
@@ -92,10 +96,14 @@ await step('вхід: невірний пароль → «Невірний ло�
   assert((await text('#login-error')) === 'Невірний логін або пароль', await text('#login-error'));
 });
 
-await step('вхід: правильний пароль → головний екран', async () => {
+await step('вхід: правильний пароль → головний екран одним викликом', async () => {
   await ev(`document.getElementById('login-password').value='dev-pass-123'; true`);
+  await calls(true);
   await click('#login-submit');
   await waitFor(`document.querySelector('#sec-active .active__body .timer')`, 'картка «В роботі»');
+  await sleep(300);
+  const c = (await calls(true)).filter((a) => a !== 'perf.log');
+  assert(c.join(',') === 'login', 'виклики при вході: ' + c.join(','));
   assert((await text('#topbar-sub')).startsWith('Іван'), 'ім\'я в шапці');
   assert(await ev(`document.getElementById('btn-dashboard').hidden`), 'працівник не бачить «Дашборд»');
 });
@@ -146,12 +154,24 @@ await step('Змінити тип відкритого етапу', async () => 
   assert((await text('.timer-box__stage')).includes('Етап 3 · шліфування'), await text('.timer-box__stage'));
 });
 
-await step('Пауза з причиною → «На паузі»', async () => {
+await step('Пауза: екран змінюється одразу, запит у фоні, інші дії заблоковані, без другого getBoard', async () => {
   await click('[data-act=pause]');
   await waitFor(sheetOpen, 'вікно паузи');
   await clickText('#sheet [data-pick]', 'Сохне клей');
-  await click('#sheet [data-ok]');
-  await waitFor(sheetClosed, 'закрилось');
+  await setDelay(2000);
+  await calls(true);
+  const dt = await ev(`(function(){var t=performance.now(); document.querySelector('#sheet [data-ok]').click();
+    return document.getElementById('sheet-root').hidden && !document.querySelector('#sec-active .timer') ? performance.now()-t : -1;})()`);
+  assert(dt >= 0 && dt < 100, 'екран змінився одразу (мс): ' + dt);
+  assert((await text('#sec-paused')).includes('сохне клей'), 'картка на паузі вже є');
+  assert(await ev(`document.body.classList.contains('is-pending')`), 'дія зберігається у фоні');
+  await ev(`document.querySelector('#sec-paused [data-act=resume]').click(); true`);
+  assert(await ev(`document.getElementById('sheet-root').hidden && !document.querySelector('#sec-active .timer')`), 'під час збереження інша дія не спрацювала');
+  await waitFor(`!document.body.classList.contains('is-pending')`, 'збережено', 6000);
+  await setDelay(400);
+  await sleep(200);
+  const c = (await calls(true)).filter((a) => a !== 'perf.log');
+  assert(c.join(',') === 'pause', 'виклики: ' + c.join(','));
   assert(!(await ev(`!!document.querySelector('#sec-active .timer')`)), 'нічого не в роботі');
   assert((await text('#h-paused')).includes('2'), await text('#h-paused'));
   assert((await text('#sec-paused')).includes('сохне клей'), 'причина на картці');
@@ -198,29 +218,60 @@ await step('Немає зв\'язку → червона стрічка → «П
   assert((await text('#net-banner-text')) === 'Немає зв\'язку, дію не збережено', await text('#net-banner-text'));
   await fetch(BASE + '/__dev/offline?on=0');
   await click('#net-retry');
-  await waitFor(`document.querySelector('#sec-active .order-title') && document.querySelector('#sec-active .order-title').textContent.indexOf('Д36')>=0`, 'Д36 у роботі після повтору');
+  await waitFor(`document.querySelector('#sec-active .order-title') && document.querySelector('#sec-active .order-title').textContent.indexOf('Д36')>=0 && !document.body.classList.contains('is-pending')`, 'Д36 у роботі після повтору');
   assert(await ev(`document.getElementById('net-banner').hidden`), 'стрічка зникла');
 });
 
-await step('Немає зв\'язку у вікні: повторне натискання тим самим id не дублює дію', async () => {
+await step('Немає зв\'язку: екран повертається як був, «Повторити» з тим самим id не дублює дію', async () => {
+  const before = await text('.timer-box__stage');
+  const doneBefore = await text('.done-stages summary');
   await click('[data-act=next]');
   await waitFor(sheetOpen, 'вікно');
   await clickText('#sheet [data-pick]', 'Поклейка скотчу');
   await fetch(BASE + '/__dev/offline?on=1');
   await click('#sheet [data-ok]');
-  await waitFor(`!document.querySelector('#sheet .sheet__error').hidden`, 'помилка у вікні');
+  assert((await text('.timer-box__stage')).includes('Поклейка скотчу'), 'одразу показано новий етап');
+  await waitFor(`!document.getElementById('net-banner').hidden`, 'стрічка «Немає зв\'язку»');
+  assert((await text('.timer-box__stage')) === before, 'відкат: ' + await text('.timer-box__stage'));
   await fetch(BASE + '/__dev/offline?on=0');
-  await click('#sheet [data-ok]');
-  await waitFor(sheetClosed, 'закрилось');
-  assert((await text('.timer-box__stage')).includes('Поклейка скотчу'), await text('.timer-box__stage'));
+  await click('#net-retry');
+  await waitFor(`document.querySelector('.timer-box__stage').textContent.indexOf('Поклейка скотчу')>=0 && !document.body.classList.contains('is-pending')`, 'після повтору');
+  await click('#net-retry').catch(() => {});
+  await sleep(800);
+  const n = (s) => Number((s.match(/· (\d+)/) || [])[1] || 0);
+  assert(n(await text('.done-stages summary')) === n(doneBefore) + 1, 'один новий етап: ' + doneBefore + ' → ' + await text('.done-stages summary'));
 });
 
-await step('Після перезавантаження таймер і стан ті самі', async () => {
+await step('Помилка сервера: відкат, повідомлення, екран оновлено', async () => {
+  // Той самий працівник в іншій вкладці вже змінив етап → у цій вкладці current_stage_id застарів.
+  await ev(`fetch('/api',{method:'POST',body:JSON.stringify({action:'nextStage',token:localStorage.getItem('postobrobka_token'),order_key:'2026-12/Д36',stage_type:'Ручна обрізка',client_action_id:'other-tab'})}).then(function(r){return r.text()})`);
+  await click('[data-act=next]');
+  await waitFor(sheetOpen, 'вікно');
+  await clickText('#sheet [data-pick]', 'Поклейка плівки');
+  await click('#sheet [data-ok]');
+  await waitFor(`!document.getElementById('msg-banner').hidden`, 'повідомлення');
+  assert((await text('#msg-banner-text')).includes('Етап уже змінено'), await text('#msg-banner-text'));
+  await waitFor(`document.querySelector('.timer-box__stage').textContent.indexOf('Ручна обрізка')>=0`, 'показано етап з іншої вкладки');
+  await click('#msg-close');
+});
+
+await step('Після перезавантаження: одразу з пам\'яті, свіже без перемальовування, таймер той самий', async () => {
   const before = await text('.timer-box__stage');
-  await goto('');
-  await waitFor(`document.querySelector('#sec-active .timer')`, 'картка після перезавантаження');
+  await setDelay(2500);
+  await calls(true);
+  await cdp('Page.navigate', { url: BASE + '/' });
+  await waitFor(`document.querySelector('#sec-active .timer')`, 'картка з пам\'яті', 1500);
+  const shownAt = await ev('performance.now()');
+  assert(shownAt < 1500, 'показано за ' + Math.round(shownAt) + ' мс, до відповіді сервера');
   assert((await text('.timer-box__stage')) === before, 'етап: ' + await text('.timer-box__stage'));
-  assert(/^00:00:0\d|^00:00:1\d/.test(await text('.timer')), 'таймер від серверного часу: ' + await text('.timer'));
+  await ev(`window.__mut = 0; new MutationObserver(function(){window.__mut++}).observe(document.getElementById('sec-active'), {childList:true}); true`);
+  await waitFor(`!document.getElementById('btn-refresh').classList.contains('is-loading')`, 'свіжий board', 6000);
+  await sleep(200);
+  assert((await ev('window.__mut')) === 0, 'свіжий board такий самий — картку не перемальовано');
+  assert(/^00:00:0\d|^00:00:1\d/.test(await text('.timer')), 'таймер від збереженого моменту: ' + await text('.timer'));
+  const c = (await calls(true)).filter((a) => a !== 'perf.log');
+  assert(c.join(',') === 'getBoard', 'один виклик при відкритті: ' + c.join(','));
+  await setDelay(400);
 });
 
 await step('Тема: перемикач і запам\'ятовування', async () => {
@@ -244,6 +295,7 @@ await step('Вийти → форма входу, токен прибрано', 
   await click('#btn-logout');
   await waitFor(`!document.getElementById('login-view').hidden`, 'форма входу');
   assert(!(await ev(`localStorage.getItem('postobrobka_token')`)), 'токен прибрано');
+  assert(!(await ev(`localStorage.getItem('postobrobka_board')`)), 'пам\'ять екрана витерто');
 });
 
 await step('Без помилок JavaScript у консолі', async () => {

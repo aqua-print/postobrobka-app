@@ -8,12 +8,15 @@
 
   var S = {
     board: null,
-    receivedAt: 0,       // Date.now() у момент отримання board
+    receivedAt: 0,       // Date.now() у момент, до якого приведені лічильники board
     serverOffset: 0,     // serverTime − час браузера, мс
     user: null,
     loading: false,
+    pending: false,      // дія відправлена, відповіді ще немає: інші дії заблоковані
+    epoch: 0,            // +1 на кожну дію і вихід: запізнілі відповіді getBoard відкидаються
+    sig: '',             // підпис board без лічильників часу (див. boardSig)
     doneOpen: false,
-    sheet: null          // {onClose, busy}
+    sheet: null
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -100,6 +103,8 @@
     if (!login || !password) { err.textContent = 'Введіть логін і пароль'; err.hidden = false; return; }
     err.hidden = true;
     setLoading(btn, true);
+    var t0 = performance.now();
+    var epoch = ++S.epoch;
     Api.call('login', { login: login, password: password }).then(function (d) {
       if (d.role === 'manager') {
         Api.setToken(d.token);
@@ -114,7 +119,9 @@
       saveUser({ name: d.name, role: d.role });
       $('login-password').value = '';
       showApp();
-      loadBoard(false);
+      // Один виклик: вхід одразу повертає головний екран. Якщо ні — довантажуємо окремо.
+      if (d.board && epoch === S.epoch) { setBoard(d.board); Api.perfMark('open:login', performance.now() - t0); }
+      else loadBoard(false);
     }).catch(function (e) {
       err.textContent = e.code === 'network' ? 'Немає зв\'язку. Перевірте інтернет і спробуйте ще раз.' : e.message;
       err.hidden = false;
@@ -123,9 +130,12 @@
 
   function logout() {
     Api.call('logout').catch(function () {});
-    Api.setToken('');
+    S.epoch++;                 // запізнілі відповіді вже не малюються
+    Api.lockAndClear();        // спершу замок на запис пам'яті, потім витирання
     try { localStorage.removeItem(USER_KEY); } catch (e) { /* ок */ }
     S.board = null;
+    S.sig = '';
+    S.pending = false;
     showLogin();
   }
 
@@ -153,23 +163,60 @@
   }
 
   // ---------- Дані ----------
-  function setBoard(b) {
-    S.board = b;
-    S.receivedAt = Date.now();
-    S.serverOffset = Date.parse(b.serverTime) - S.receivedAt;
+  /**
+   * Підпис board без того, що змінюється саме (serverTime, лічильники секунд):
+   * якщо свіжий board має той самий підпис — екран не перемальовується.
+   */
+  function boardSig(b) {
+    return JSON.stringify(b, function (k, v) {
+      if (k === 'serverTime' || k === 'work_sec' || k === 'wait_sec') return undefined;
+      return v;
+    });
+  }
+
+  /**
+   * Новий board. receivedAt — момент, до якого приведені лічильники (для збереженого — тодішній).
+   * opts.keepAvailable — відповідь дії без списку доступних (available = null): лишаємо свій.
+   */
+  function setBoard(b, cached) {
+    if (b.available == null) {
+      // Відповідь дії без списку доступних (сервер не відкривав журнал): лишаємо свій, без того, що вже почато.
+      var keys = {};
+      if (b.active) keys[b.active.order_key] = true;
+      (b.paused || []).forEach(function (o) { keys[o.order_key] = true; });
+      b.available = (S.board && S.board.available || []).filter(function (o) { return !keys[o.order_key]; });
+      if (S.board && !b.journalError) b.journalError = S.board.journalError;
+    }
+    var sig = boardSig(b);
+    if (!cached) {
+      S.serverOffset = Date.parse(b.serverTime) - Date.now();
+      Api.saveBoard(b, Date.now());
+    }
     if (b.user) { saveUser({ name: b.user.name, role: b.user.role }); $('btn-dashboard').hidden = b.user.role !== 'admin'; }
+    if (!cached && S.board && sig === S.sig) {
+      // Змінився лише час: лічильники на екрані вже правильні, нічого не перемальовуємо.
+      S.board.serverTime = b.serverTime;
+      paintSub();
+      return;
+    }
+    S.board = b;
+    S.receivedAt = cached ? cached.receivedAt : Date.now();
+    S.sig = sig;
     render();
   }
 
-  function loadBoard(refresh, btn) {
-    if (S.loading) return Promise.resolve();
+  function loadBoard(refresh, btn, promise) {
+    if (S.loading || S.pending) return Promise.resolve();
     S.loading = true;
     setLoading(btn, true);
     $('btn-refresh').classList.add('is-loading');
-    return Api.call('getBoard', refresh ? { refresh: true } : {}).then(function (b) {
+    var epoch = S.epoch;
+    return (promise || Api.call('getBoard', refresh ? { refresh: true } : {})).then(function (b) {
+      if (epoch !== S.epoch) return; // за цей час була дія або вихід — ця відповідь застаріла
       setBoard(b);
       hideNetError();
     }).catch(function (e) {
+      if (epoch !== S.epoch) return;
       handleError(e, { retry: function () { return loadBoard(refresh); } });
     }).then(function () {
       S.loading = false;
@@ -179,51 +226,171 @@
     });
   }
 
-  /** Спільна обробка помилок. opts: {retry, sheetError(el text)} */
+  /** Спільна обробка помилок. opts: {retry} */
   function handleError(e, opts) {
     opts = opts || {};
-    if (e.code === 'auth') { showLogin('Сесія закінчилась. Увійдіть знову.'); return; }
+    if (e.code === 'auth') { S.epoch++; Api.lockAndClear(); S.board = null; S.sig = ''; showLogin('Сесія закінчилась. Увійдіть знову.'); return; }
     if (e.code === 'forbidden') { logout(); showLogin('Цей вхід не має доступу до застосунку працівника.'); return; }
-    if (e.code === 'network') {
-      if (opts.sheetError) opts.sheetError('Немає зв\'язку, дію не збережено. Натисніть кнопку ще раз, щоб повторити.');
-      else showNetError(opts.retry);
-      return;
-    }
-    if (opts.sheetError) opts.sheetError(e.message);
-    else showMsg(e.message, 'danger');
+    if (e.code === 'network') { showNetError(opts.retry); return; }
+    showMsg(e.message, 'danger');
     loadBoard(false);
   }
 
   /**
-   * Послідовно виконує кроки [{action, params}] (params уже з client_action_id).
-   * Після кожного успішного кроку оновлює board і прибирає крок із черги,
-   * тож «Повторити» продовжує з того самого місця з тими самими id.
+   * Миттєва реакція: екран змінюється одразу (передбачення predict), запити йдуть у фоні.
+   * Кроки [{action, params}] виконуються по черзі; після кожного успішного — board із відповіді
+   * (окремого getBoard після дії немає). Помилка → відкат до стану до натискання і повідомлення;
+   * «Повторити» продовжує з того самого кроку з тими самими client_action_id і client_time.
+   * Поки запит іде, інші дії заблоковані (S.pending).
    */
-  function runSteps(steps, btn, opts) {
+  function runSteps(steps, opts) {
     opts = opts || {};
-    setLoading(btn, true);
+    if (S.pending) return;
+    var t0 = performance.now();
+    var before = { board: S.board, receivedAt: S.receivedAt, sig: S.sig };
+    var when = new Date(Date.now() + S.serverOffset).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    steps.forEach(function (s) { if (s.params.client_time == null) s.params.client_time = when; });
     hideMsg();
+    hideNetError();
+    S.pending = true;
+    S.epoch++;
+    var epoch = S.epoch;
+    document.body.classList.add('is-pending');
+    // Передбачення: усі кроки по черзі від поточного стану.
+    try {
+      var b = materialize(S.board);
+      steps.forEach(function (s) { b = predict(b, s); });
+      S.board = b; S.receivedAt = Date.now(); S.sig = '';
+      if (opts.closeSheet !== false) closeSheet(true);
+      render();
+      Api.perfMark('tap:' + steps[steps.length - 1].action, performance.now() - t0);
+    } catch (err) {
+      // Не вдалося передбачити — просто чекаємо відповідь сервера.
+      if (window.console) console.warn('predict', err);
+    }
+    var last = null;
     function next() {
       if (!steps.length) return Promise.resolve();
       var s = steps[0];
       return Api.call(s.action, s.params).then(function (b) {
         steps.shift();
-        setBoard(b);
+        last = b;
         return next();
       });
     }
-    return next().then(function () {
-      hideNetError();
-      setLoading(btn, false);
+    function finish() {
+      S.pending = false;
+      document.body.classList.remove('is-pending');
+    }
+    next().then(function () {
+      if (epoch !== S.epoch) return finish();
+      finish();
+      if (last) setBoard(last);
       if (opts.done) opts.done();
     }, function (e) {
-      setLoading(btn, false);
+      if (epoch !== S.epoch) return finish();
+      finish();
+      // Відкат: стан до натискання (з лічильниками, що йшли далі).
+      if (last) setBoard(last);
+      else if (before.board) { S.board = before.board; S.receivedAt = before.receivedAt; S.sig = before.sig; render(); }
       if (e.code === 'busy' && opts.onBusy) { loadBoard(false).then(function () { opts.onBusy(e); }); return; }
       handleError(e, {
-        sheetError: opts.sheetError,
-        retry: function () { runSteps(steps, null, opts); }
+        retry: function () { runSteps(steps, opts); }
       });
     });
+  }
+
+  // ---------- Передбачення результату дії ----------
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function isoNow() { return new Date(Date.now() + S.serverOffset).toISOString().replace(/\.\d{3}Z$/, 'Z'); }
+
+  /** Копія board із лічильниками, приведеними до «зараз» (щоб передбачення стартувало з точних чисел). */
+  function materialize(b) {
+    b = clone(b);
+    var e = elapsed();
+    if (b.active) {
+      b.active.work_sec += e;
+      if (b.active.stage) b.active.stage.work_sec += e;
+      b.active.stages.forEach(function (s) { if (s.open) s.work_sec += e; });
+    }
+    b.paused.forEach(function (o) { o.wait_sec += e; if (o.pause) o.pause.wait_sec += e; });
+    b.serverTime = isoNow();
+    return b;
+  }
+
+  function stageObj(seq, type, custom, comment) {
+    return { stage_id: 'local-' + Api.uuid(), seq: seq, stage_type: type, custom_text: custom || '', name: custom ? custom : type,
+      comment: comment || '', worker: (S.user || {}).name || '', started_at: isoNow(), ended_at: '', work_sec: 0, open: true };
+  }
+  function closeOpen(o) {
+    o.stages.forEach(function (s) { if (s.open) { s.open = false; s.ended_at = isoNow(); } });
+  }
+  function takeOrder(b, key) {
+    var o = null;
+    if (b.active && b.active.order_key === key) { o = b.active; b.active = null; }
+    b.paused = b.paused.filter(function (x) { if (x.order_key === key) { o = x; return false; } return true; });
+    return o;
+  }
+
+  /** Що покаже сервер після кроку s — для миттєвої реакції. */
+  function predict(b, s) {
+    var p = s.params, o, st, n;
+    switch (s.action) {
+      case 'start':
+        var j = b.available.filter(function (x) { return x.order_key === p.order_key; })[0];
+        if (!j) return b;
+        b.available = b.available.filter(function (x) { return x !== j; });
+        st = stageObj(1, p.stage_type, p.custom_text, p.comment);
+        b.active = Object.assign({}, j, {
+          state: 'in_progress', journal_closed: false, started_at: isoNow(), finished_at: '', worker: (S.user || {}).name || '',
+          stages_count: 1, work_sec: 0, wait_sec: 0, stage: st, pause: null, stages: [st], warnings: { journal_closed: false, long_stage: false }
+        });
+        return b;
+      case 'nextStage':
+        o = b.active;
+        if (!o) return b;
+        closeOpen(o);
+        n = o.stages.reduce(function (m, x) { return Math.max(m, x.seq); }, 0) + 1;
+        st = stageObj(n, p.stage_type, p.custom_text, p.comment);
+        o.stages.push(st); o.stage = st; o.stages_count = o.stages.length;
+        o.warnings = Object.assign({}, o.warnings, { long_stage: false });
+        return b;
+      case 'updateStage':
+        o = b.active;
+        if (!o || !o.stage) return b;
+        [o.stage].concat(o.stages.filter(function (x) { return x.stage_id === p.stage_id; })).forEach(function (x) {
+          x.stage_type = p.stage_type; x.custom_text = p.custom_text || ''; x.name = p.custom_text || p.stage_type;
+          if (p.comment != null) x.comment = p.comment;
+        });
+        return b;
+      case 'pause':
+        o = takeOrder(b, p.order_key);
+        if (!o) return b;
+        o.state = 'paused';
+        o.pause = { pause_id: 'local', reason: p.reason, custom_reason: p.custom_reason || '', name: p.custom_reason || p.reason,
+          started_at: isoNow(), worker: (S.user || {}).name || '', wait_sec: 0 };
+        b.paused.push(o);
+        return b;
+      case 'resume':
+        o = takeOrder(b, p.order_key);
+        if (!o) return b;
+        var other = o.pause && o.pause.worker && o.pause.worker !== (S.user || {}).name;
+        o.state = 'in_progress';
+        o.pause = null;
+        if (other && o.stage) {
+          // Інший працівник: етап першого закрито на момент паузи, новий того ж типу — на того, хто продовжив.
+          closeOpen(o);
+          n = o.stages.reduce(function (m, x) { return Math.max(m, x.seq); }, 0) + 1;
+          st = stageObj(n, o.stage.stage_type, o.stage.custom_text, '');
+          o.stages.push(st); o.stage = st; o.stages_count = o.stages.length;
+        }
+        b.active = o;
+        return b;
+      case 'finish':
+        takeOrder(b, p.order_key);
+        return b;
+    }
+    return b;
   }
 
   function findOrder(key) {
@@ -327,8 +494,13 @@
       return num.indexOf(q) === 0 || String(o.client).toLowerCase().indexOf(q) >= 0 ||
         String(o.number).toLowerCase().indexOf(q) >= 0;
     });
-    $('available-count').textContent = '· ' + b.available.length;
-    if (b.journalError) showMsg('Журнал не прочитано: ' + b.journalError, 'warn');
+    $('available-count').textContent = b.journalError && !b.available.length ? '' : '· ' + b.available.length;
+    if (b.journalError) {
+      // Журнал не прочитався: решта екрана працює, а тут — помилка і кнопка довантажити.
+      $('available-list').innerHTML = '<div class="card empty">Журнал не прочитано: ' + esc(b.journalError) +
+        '<div><button type="button" class="btn btn--outline" data-act="reload-journal" style="margin-top:12px">Спробувати ще раз</button></div></div>';
+      return;
+    }
     if (!list.length) {
       $('available-list').innerHTML = '<div class="card empty">' + (q ? 'Нічого не знайдено' : 'Немає замовлень зі статусом «Прийнято в роботу»') + '</div>';
       return;
@@ -387,13 +559,6 @@
     document.body.style.overflow = '';
     S.sheet = null;
     if (lastFocus && lastFocus.focus && document.body.contains(lastFocus)) lastFocus.focus();
-  }
-  function sheetErrorFn(el) {
-    return function (text) {
-      var box = el.querySelector('.sheet__error');
-      box.textContent = text;
-      box.hidden = false;
-    };
   }
 
   /**
@@ -454,7 +619,6 @@
       '<h2 id="sheet-title" class="sheet__title">' + title + '</h2>' + p.html +
       '<label class="field"><span class="field__label">Коментар (необов\'язково)</span>' +
       '<input class="input" data-comment maxlength="500" placeholder="напр. «з двох боків»" value="' + esc(mode === 'edit' ? st.comment || '' : '') + '"></label>' +
-      '<p class="sheet__error" role="alert" hidden></p>' +
       '<div class="sheet__actions">' +
       '<button type="button" class="btn btn--primary btn--big btn--block" data-ok disabled></button>' +
       '<button type="button" class="btn btn--ghost btn--block" data-close>Скасувати</button></div>',
@@ -470,20 +634,17 @@
         p.mount(el, update);
         update();
         ok.addEventListener('click', function () {
+          if (S.pending) return;
           var v = p.value(el);
           var comment = el.querySelector('[data-comment]').value.trim();
-          var err = sheetErrorFn(el);
-          el.querySelector('.sheet__error').hidden = true;
           if (mode === 'edit') {
-            runSteps([{ action: 'updateStage', params: { stage_id: st.stage_id, stage_type: v.name, custom_text: v.custom, comment: comment } }],
-              ok, { sheetError: err, done: closeSheet });
+            runSteps([{ action: 'updateStage', params: { stage_id: st.stage_id, stage_type: v.name, custom_text: v.custom, comment: comment } }]);
           } else if (mode === 'next') {
-            runSteps([{ action: 'nextStage', params: { order_key: key, stage_type: v.name, custom_text: v.custom, comment: comment, current_stage_id: st ? st.stage_id : '', client_action_id: actionId } }],
-              ok, { sheetError: err, done: closeSheet });
+            runSteps([{ action: 'nextStage', params: { order_key: key, stage_type: v.name, custom_text: v.custom, comment: comment, current_stage_id: st ? st.stage_id : '', client_action_id: actionId } }]);
           } else {
             var startStep = { action: 'start', params: { order_key: key, stage_type: v.name, custom_text: v.custom, comment: comment, client_action_id: actionId } };
-            if (S.board.active) { closeSheet(); openBusySheet(startStep, o); return; }
-            runSteps([startStep], ok, { sheetError: err, done: closeSheet, onBusy: function () { closeSheet(true); openBusySheet(startStep, o); } });
+            if (S.board.active) { closeSheet(true); openBusySheet(startStep, o); return; }
+            runSteps([startStep], { onBusy: function () { openBusySheet(startStep, o); } });
           }
         });
       });
@@ -499,7 +660,6 @@
       '<p class="sheet__ctx">' + esc(o.number) + ' · ' + esc(o.client) + (st ? ' · етап ' + st.seq + ' · ' + esc(st.name) : '') + '</p>' +
       '<h2 id="sheet-title" class="sheet__title">Чому пауза?</h2>' + p.html +
       '<p class="sheet__note">Таймер етапу зупиниться. Замовлення перейде в «На паузі», поки не натиснете «Продовжити».</p>' +
-      '<p class="sheet__error" role="alert" hidden></p>' +
       '<div class="sheet__actions">' +
       '<button type="button" class="btn btn--primary btn--big btn--block" data-ok disabled>Поставити на паузу</button>' +
       '<button type="button" class="btn btn--ghost btn--block" data-close>Скасувати</button></div>',
@@ -508,10 +668,9 @@
         function update() { var v = p.value(el); ok.disabled = !v.name || (p.isOther() && !v.custom); }
         p.mount(el, update);
         ok.addEventListener('click', function () {
+          if (S.pending) return;
           var v = p.value(el);
-          el.querySelector('.sheet__error').hidden = true;
-          runSteps([{ action: 'pause', params: { order_key: key, reason: v.name, custom_reason: v.custom, client_action_id: actionId } }],
-            ok, { sheetError: sheetErrorFn(el), done: closeSheet });
+          runSteps([{ action: 'pause', params: { order_key: key, reason: v.name, custom_reason: v.custom, client_action_id: actionId } }]);
         });
       });
   }
@@ -519,11 +678,10 @@
   /** Інше замовлення вже в роботі: пауза для нього, потім дія step (start / resume). */
   function openBusySheet(step, target) {
     var a = S.board.active;
-    if (!a) { runSteps([step], null, {}); return; }
+    if (!a) { runSteps([step]); return; }
     var verb = step.action === 'start' ? 'почати' : 'продовжити';
     var p = picker({ items: S.board.pauseReasons, cls: 'chips', itemCls: 'chip', label: 'Причина паузи для ' + a.number });
     var pauseId = Api.uuid();
-    var steps = null;
     openSheet(
       '<h2 id="sheet-title" class="sheet__title">Зараз у роботі ' + esc(a.number) + '</h2>' +
       '<p class="sheet__text">Щоб ' + verb + ' ' + esc(target.number) + ' · ' + esc(target.client) + ', поставте ' + esc(a.number) +
@@ -532,7 +690,6 @@
       (a.stage ? '<p class="mini-card__sub">етап ' + a.stage.seq + ' · ' + esc(a.stage.name) + '</p>' : '') + '</div>' +
       '<span class="mini-card__timer" data-tick="clock" data-base="' + (a.stage ? a.stage.work_sec : 0) + '">' + clock(a.stage ? a.stage.work_sec + elapsed() : 0) + '</span></div>' +
       '<p class="label-sm">Причина паузи для ' + esc(a.number) + '</p>' + p.html +
-      '<p class="sheet__error" role="alert" hidden></p>' +
       '<div class="sheet__actions">' +
       '<button type="button" class="btn btn--primary btn--big btn--block" data-ok disabled>Пауза ' + esc(a.number) + ' і ' + verb + ' ' + esc(target.number) + '</button>' +
       '<button type="button" class="btn btn--ghost btn--block" data-close>Скасувати</button></div>',
@@ -541,14 +698,9 @@
         function update() { var v = p.value(el); ok.disabled = !v.name || (p.isOther() && !v.custom); }
         p.mount(el, update);
         ok.addEventListener('click', function () {
+          if (S.pending) return;
           var v = p.value(el);
-          el.querySelector('.sheet__error').hidden = true;
-          if (!steps) {
-            steps = [{ action: 'pause', params: { order_key: a.order_key, reason: v.name, custom_reason: v.custom, client_action_id: pauseId } }, step];
-          } else if (steps.length === 2) {
-            steps[0].params.reason = v.name; steps[0].params.custom_reason = v.custom;
-          }
-          runSteps(steps, ok, { sheetError: sheetErrorFn(el), done: closeSheet });
+          runSteps([{ action: 'pause', params: { order_key: a.order_key, reason: v.name, custom_reason: v.custom, client_action_id: pauseId } }, step]);
         });
       });
   }
@@ -576,39 +728,39 @@
           '</span><span class="stage-line__time">' + dur(sec) + '</span></div>';
       }).join('') +
       (o.warnings && o.warnings.journal_closed ? '<div class="badges"><span class="badge">У журналі вже закрито</span></div>' : '') +
-      '<p class="sheet__error" role="alert" hidden></p>' +
       '<div class="sheet__actions">' +
       '<button type="button" class="btn btn--success btn--big btn--block" data-ok>✓ Завершити ' + esc(o.number) + '</button>' +
       '<button type="button" class="btn btn--ghost btn--block" data-close>Ще не все</button></div>',
       function (el) {
         var ok = el.querySelector('[data-ok]');
         ok.addEventListener('click', function () {
-          el.querySelector('.sheet__error').hidden = true;
-          runSteps([{ action: 'finish', params: { order_key: key, client_action_id: actionId } }], ok,
-            { sheetError: sheetErrorFn(el), done: closeSheet });
+          if (S.pending) return;
+          runSteps([{ action: 'finish', params: { order_key: key, client_action_id: actionId } }]);
         });
       });
   }
 
-  function resume(key, btn) {
+  function resume(key) {
     var o = findOrder(key);
     var step = { action: 'resume', params: { order_key: key, client_action_id: Api.uuid() } };
     if (S.board.active) { openBusySheet(step, o); return; }
-    runSteps([step], btn, { onBusy: function () { openBusySheet(step, o); } });
+    runSteps([step], { onBusy: function () { openBusySheet(step, findOrder(key) || o); } });
   }
 
   // ---------- Події ----------
   function onBoardClick(ev) {
     var b = ev.target.closest('[data-act]');
     if (!b || b.disabled) return;
+    if (S.pending) return; // попередня дія ще зберігається
     var key = b.getAttribute('data-key');
     switch (b.getAttribute('data-act')) {
       case 'start': openStageSheet('start', key); break;
       case 'next': openStageSheet('next', key); break;
       case 'edit-stage': openStageSheet('edit', key); break;
       case 'pause': openPauseSheet(key); break;
-      case 'resume': resume(key, b); break;
+      case 'resume': resume(key); break;
       case 'finish': openFinishSheet(key); break;
+      case 'reload-journal': loadBoard(true, b); break;
     }
   }
 
@@ -641,7 +793,17 @@
     if (Api.getToken()) {
       try { S.user = JSON.parse(localStorage.getItem(USER_KEY) || 'null'); } catch (e) { S.user = null; }
       showApp();
-      loadBoard(false);
+      // 1) Одразу — з пам'яті (лічильники йдуть від збереженого моменту), 2) свіже тихо підміняє.
+      var cached = Api.loadBoard();
+      if (cached) {
+        setBoard(cached.board, cached);
+        Api.perfMark('open:cache', performance.now());
+      }
+      var p = window.__BOARD__ || Api.call('getBoard', {});
+      window.__BOARD__ = null;
+      loadBoard(false, null, p).then(function () {
+        if (S.board) Api.perfMark(cached ? 'open:fresh_after_cache' : 'open:fresh', performance.now());
+      });
     } else {
       showLogin();
     }

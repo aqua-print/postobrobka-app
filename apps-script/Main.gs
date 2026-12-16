@@ -24,7 +24,8 @@ function actions_() {
     pause: { fn: apiPause_, roles: WORK },
     resume: { fn: apiResume_, roles: WORK },
     finish: { fn: apiFinish_, roles: WORK },
-    benchCleanup: { fn: apiBenchCleanup_, roles: ['admin'] }
+    benchCleanup: { fn: apiBenchCleanup_, roles: ['admin'] },
+    'perf.log': { fn: apiPerfLog_, roles: ALL }
     // getStats (ролі manager, admin) — етап 3.
   };
 }
@@ -51,7 +52,9 @@ function json_(obj) {
 function handle_(req) {
   perfReset_();
   var res = handleInner_(req);
-  if (req && req.timing) res.perf = perfReport_();
+  var p = perfReport_();
+  res.srv_ms = p.total_ms; // сайт записує в заміри «сервер: N мс»
+  if (req && req.timing) res.perf = p;
   return res;
 }
 
@@ -126,6 +129,7 @@ function onOpen() {
     .addItem('Додати / змінити користувача…', 'addUserDialog')
     .addItem('Перерахувати замовлення…', 'recalcOrderDialog')
     .addItem('Скинути замовлення…', 'resetOrderDialog')
+    .addItem('Звіт швидкості', 'perfReport')
     .addSeparator()
     .addItem('Перевірити журнали', 'testJournal')
     .addItem('Налаштувати аркуші (setup)', 'setup')

@@ -124,8 +124,8 @@ function buildBoard_(db, session, journal) {
   });
   paused.sort(function (a, b) { return String(a.pause ? a.pause.started_at : '').localeCompare(String(b.pause ? b.pause.started_at : '')); });
 
-  var available = [];
-  Object.keys(journal.orders).forEach(function (k) {
+  var available = journal ? [] : null; // null — сайт лишає свій список доступних (у діях журнал не читається)
+  if (journal) Object.keys(journal.orders).forEach(function (k) {
     var j = journal.orders[k];
     if (j.status !== 'active' || known[k] || !visibleKey_(k)) return;
     available.push({
@@ -134,7 +134,7 @@ function buildBoard_(db, session, journal) {
       from_previous: j.month !== journal.currentMonth
     });
   });
-  available.sort(function (a, b) {
+  if (available) available.sort(function (a, b) {
     if (a.deadline_iso !== b.deadline_iso) {
       if (!a.deadline_iso) return 1;
       if (!b.deadline_iso) return -1;
@@ -152,8 +152,8 @@ function buildBoard_(db, session, journal) {
     pauseReasons: activeList_(db, 'PauseReasons'),
     other: OTHER,
     longStageWarnHours: warnHours,
-    currentMonth: journal.currentMonth,
-    journalError: journal.error,
+    currentMonth: journal ? journal.currentMonth : getSetting_('journal_current_month'),
+    journalError: journal ? journal.error : null,
     serverTime: now
   };
 }
@@ -161,7 +161,7 @@ function buildBoard_(db, session, journal) {
 /** Позначка «У журналі вже закрито» для початих, але не завершених замовлень. */
 function journalFlagUpdates_(db, journal) {
   var list = [];
-  if (journal.error) return list;
+  if (!journal || journal.error) return list;
   db.t('Orders').rows.forEach(function (o) {
     if (o.state === 'done' || !o.order_key) return;
     var j = journal.orders[o.order_key];
@@ -208,7 +208,7 @@ function groupByRun_(rows) {
 
 function mustOrder_(db, key) {
   var o = findOrder_(db, key);
-  if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено або ще не почате.');
+  if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено.');
   return o;
 }
 
@@ -301,16 +301,72 @@ function runAction_(req, session, needId, fn) {
   if (id.length > 100) fail_('validation', 'Задовгий client_action_id.');
   var cache = CacheService.getScriptCache();
   var key = id ? 'act_' + hashHex_(session.login + '|' + id).slice(0, 40) : '';
-  var journal = safeJournal_(false);
-  return withLock_(function () {
-    var db = db_();
-    if (!key || !cache.get(key)) {
-      fn(db);
-      if (key) cache.put(key, '1', ACTION_TTL_SECONDS);
-    }
+  // Журнал — лише з кешу: дії його не відкривають (новий сайт тоді лишає свій список «Доступні»).
+  // Старий сайт (без req.client) чекає повний список — для нього, як раніше, читаємо журнал.
+  var journal = peekJournal_() || (req.client ? null : safeJournal_(false));
+  var db;
+  // Під блокуванням — лише читання, перевірки і запис; board збирається після звільнення.
+  withLock_(function () {
+    db = db_();
+    loadRuns_(db, null);
+    var repeated = key && timed_('dedupe', function () { return cache.get(key); });
+    if (!repeated) fn(db);
     applyFlagUpdates_(db, journal);
-    return buildBoard_(db, session, journal);
+    timed_('commit', function () { db.commit(); });
+    if (key && !repeated) cache.put(key, '1', ACTION_TTL_SECONDS);
   });
+  return timed_('board', function () { return buildBoard_(db, session, journal); });
+}
+
+/** Мінімальний started_at незавершених замовлень (Orders) — з якого місця потрібні Stages і Pauses. */
+function openRunsSince_(db) {
+  var min = '';
+  db.t('Orders').rows.forEach(function (o) {
+    if (o.state !== 'done' && o.started_at && (!min || o.started_at < min)) min = o.started_at;
+  });
+  return min;
+}
+
+var TAIL_ROWS = 1500;      // скільки останніх рядків читати
+var TAIL_FROM_ROWS = 2500; // з якого розміру аркуша вмикати читання хвоста
+
+/**
+ * Stages і Pauses ростуть постійно, а для екрана потрібні лише незавершені запуски.
+ * Поки аркуш невеликий — читається повністю (один виклик). Коли великий — лише останні TAIL_ROWS
+ * рядків; якщо незавершений запуск почався раніше за хвіст — усе ж повністю.
+ */
+function loadRuns_(db, sinceIso) {
+  var since = sinceIso || openRunsSince_(db);
+  ['Stages', 'Pauses'].forEach(function (name) {
+    if (db.has(name)) return;
+    var hint = (getConfig_().rowsHint || {})[name] || 0;
+    if (hint < TAIL_FROM_ROWS) { db.t(name); return; }
+    var last = timed_('lastRow:' + name, function () { return sheet_(name).getLastRow(); });
+    var from = Math.max(2, last - TAIL_ROWS + 1);
+    var tail = readTableTail_(name, getConfig_().headers[name], from, last);
+    var earliest = tail.rows.reduce(function (m, r) { return r.started_at && r.started_at < m ? r.started_at : m; }, '9999');
+    if (from > 2 && since && earliest > since) { db.t(name); return; }
+    db.set(name, tail);
+  });
+}
+
+/**
+ * Час дії. Сайт передає client_time — момент натискання (за серверним годинником), щоб 2 с затримки
+ * запиту не зсували час. Береться, якщо він у межах ±2 хв від серверного, і не раніше за останню
+ * подію цього запуску; інакше — серверний час.
+ */
+function actionTime_(req, db, o) {
+  var now = Date.now();
+  var t = Date.parse(req.client_time);
+  var ms = !isNaN(t) && Math.abs(t - now) <= 120000 ? Math.min(t, now) : now;
+  if (o) {
+    var last = Date.parse(o.started_at) || 0;
+    orderStages_(db, o).concat(orderPauses_(db, o)).forEach(function (r) {
+      last = Math.max(last, Date.parse(r.started_at) || 0, Date.parse(r.ended_at) || 0);
+    });
+    ms = Math.max(ms, last);
+  }
+  return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 // ---------- API ----------
@@ -318,16 +374,23 @@ function runAction_(req, session, needId, fn) {
 function apiGetBoard_(req, session) {
   var journal = safeJournal_(!!req.refresh);
   var db = db_();
+  loadRuns_(db, null);
   if (journalFlagUpdates_(db, journal).length) {
-    withLock_(function () { db = db_(); applyFlagUpdates_(db, journal); });
+    withLock_(function () {
+      db = db_();
+      loadRuns_(db, null);
+      applyFlagUpdates_(db, journal);
+      db.commit();
+    });
   }
-  return buildBoard_(db, session, journal);
+  return timed_('board', function () { return buildBoard_(db, session, journal); });
 }
 
 function apiGetOrder_(req, session) {
   var key = reqKey_(req);
   var db = db_();
   var o = mustOrder_(db, key);
+  loadRuns_(db, o.started_at);
   var now = nowIso_();
   var stages = orderStages_(db, o);
   var pauses = orderPauses_(db, o);
@@ -347,7 +410,7 @@ function apiGetOrder_(req, session) {
 
 function apiStart_(req, session) {
   var key = reqKey_(req);
-  var journal = getJournal_(false);
+  var journal = peekJournal_() || getJournal_(false); // перевірка в журналі: з кешу, читання — лише якщо кешу немає
   return runAction_(req, session, true, function (db) {
     if (findOrder_(db, key)) fail_('bad_state', 'Замовлення вже почате.');
     var j = journal.orders[key];
@@ -355,7 +418,7 @@ function apiStart_(req, session) {
     if (j.status !== 'active') fail_('bad_state', 'У журналі замовлення ' + j.number + ' вже закрите.');
     ensureNoActive_(db, session, key);
     var st = stageInput_(db, req);
-    var now = nowIso_();
+    var now = actionTime_(req, db, null);
     var o = appendRow_(db.t('Orders'), {
       order_key: key, month: j.month, number: j.number, client: j.client, item: j.item, description: j.description,
       manager: j.manager, accepted_date: j.accepted, deadline: j.deadline, state: 'in_progress', journal_closed: false,
@@ -376,7 +439,7 @@ function apiNextStage_(req, session) {
     var expected = str_(req.current_stage_id);
     if (expected && expected !== o.current_stage_id) fail_('bad_state', 'Етап уже змінено. Екран оновлено.');
     var st = stageInput_(db, req);
-    var now = nowIso_();
+    var now = actionTime_(req, db, o);
     var cur = openStage_(db, o);
     if (cur) updateRow_(db.t('Stages'), cur, { ended_at: now });
     var id = newStage_(db, o, st, session, now, comment_(req));
@@ -412,9 +475,10 @@ function apiPause_(req, session) {
     var r = reasonInput_(db, req);
     if (openPauses_(db, o).length) fail_('bad_state', 'Замовлення ' + o.number + ' вже на паузі.');
     var cur = openStage_(db, o);
+    var now = actionTime_(req, db, o);
     appendRow_(db.t('Pauses'), {
       pause_id: Utilities.getUuid(), order_key: key, run_id: str_(o.run_id), stage_id: cur ? cur.stage_id : '', reason: r.reason,
-      custom_reason: r.custom_reason, started_at: nowIso_(), ended_at: '', duration_sec: '', worker: session.name, resumed_by: ''
+      custom_reason: r.custom_reason, started_at: now, ended_at: '', duration_sec: '', worker: session.name, resumed_by: ''
     });
     // current_worker_login лишається: за ним resume визначає, той самий працівник чи інший.
     updateRow_(db.t('Orders'), o, { state: 'paused' });
@@ -428,7 +492,7 @@ function apiResume_(req, session) {
     var o = mustOrder_(db, key);
     if (o.state !== 'paused') fail_('bad_state', stateMsg_(o));
     ensureNoActive_(db, session, key);
-    var now = nowIso_();
+    var now = actionTime_(req, db, o);
     var ps = openPauses_(db, o);
     var stage = openStage_(db, o);
     var sameWorker = o.current_worker_login === session.login;
@@ -452,7 +516,7 @@ function apiFinish_(req, session) {
     if (o.state === 'in_progress' && o.current_worker_login !== session.login) {
       fail_('bad_state', 'Замовлення ' + o.number + ' зараз у роботі в іншого працівника.');
     }
-    var now = nowIso_();
+    var now = actionTime_(req, db, o);
     var ps = openPauses_(db, o);
     // Якщо завершують із паузи — робота закінчилась у момент паузи, а пауза до «зараз» — очікування.
     var stageEnd = ps.length ? ps[0].started_at : now;
@@ -500,8 +564,10 @@ function recalcOrder(order_key) {
   var key = str_(order_key);
   if (!key) throw new Error('Вкажіть замовлення, напр. recalcOrder("2026-12/Д17"), або скористайтесь меню «Постобробка → Перерахувати замовлення…».');
   return withLock_(function () {
-    var r = recalc_(db_(), key);
+    var db = db_();
+    var r = recalc_(db, key);
     if (!r) throw new Error('Замовлення не знайдено: ' + key);
+    db.commit();
     Logger.log(JSON.stringify(r));
     return r;
   });
@@ -512,6 +578,7 @@ function recalcAllOrders() {
     var db = db_();
     var keys = db.t('Orders').rows.map(function (o) { return o.order_key; }).filter(function (k, i, a) { return k && a.indexOf(k) === i; });
     keys.forEach(function (k) { recalc_(db, k); });
+    db.commit();
     Logger.log('Перераховано замовлень: ' + keys.length);
     return keys.length;
   });

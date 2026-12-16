@@ -27,7 +27,7 @@ const password = process.env.PB_PASSWORD || await ask('Пароль: ', true);
 
 async function call(url, body) {
   const t0 = performance.now();
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ client: 'v3', ...body }), redirect: 'follow' });
   const json = JSON.parse(await res.text());
   return { ms: Math.round(performance.now() - t0), json };
 }
