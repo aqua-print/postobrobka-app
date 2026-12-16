@@ -23,7 +23,8 @@ function actions_() {
     updateStage: { fn: apiUpdateStage_, roles: WORK },
     pause: { fn: apiPause_, roles: WORK },
     resume: { fn: apiResume_, roles: WORK },
-    finish: { fn: apiFinish_, roles: WORK }
+    finish: { fn: apiFinish_, roles: WORK },
+    benchCleanup: { fn: apiBenchCleanup_, roles: ['admin'] }
     // getStats (ролі manager, admin) — етап 3.
   };
 }
@@ -48,13 +49,22 @@ function json_(obj) {
 }
 
 function handle_(req) {
+  perfReset_();
+  var res = handleInner_(req);
+  if (req && req.timing) res.perf = perfReport_();
+  return res;
+}
+
+function handleInner_(req) {
   try {
     if (!req || typeof req !== 'object') fail_('validation', 'Некоректний запит.');
     var action = String(req.action || '');
     if (action === 'login') return { ok: true, data: login_(req) };
     var def = actions_()[action];
     if (!def) fail_('validation', 'Невідома дія: ' + action);
-    var session = requireSession_(req.token);
+    var session = timed_('session', function () { return requireSession_(req.token); });
+    if (req.test_mode) enterBenchMode_(session);
+    else if (action === 'benchCleanup') fail_('validation', 'benchCleanup лише з test_mode.');
     return dispatch_(action, req, session);
   } catch (err) {
     return errorResponse_(err);
@@ -81,6 +91,31 @@ function errorResponse_(err) {
   }
   console.error(err && err.stack ? err.stack : err);
   return { ok: false, error: 'server', message: 'Внутрішня помилка сервера. Спробуйте ще раз.' };
+}
+
+// ---------- Замір швидкості (tools/bench.mjs) ----------
+
+var BENCH_KEY = 'TEST/Д990';
+
+/**
+ * test_mode: true (лише admin) — запит працює тільки з тестовими замовленнями TEST/…:
+ * справжній журнал читається як завжди (щоб заміри були чесні), але в ньому з'являється
+ * тестове замовлення TEST/Д990, а справжні замовлення в відповіді не показуються і не змінюються.
+ */
+function enterBenchMode_(session) {
+  if (session.role !== 'admin') fail_('forbidden', 'test_mode лише для admin.');
+  TEST_MODE_ = true;
+  TEST_JOURNAL_EXTRA_ = {};
+  TEST_JOURNAL_EXTRA_[BENCH_KEY] = {
+    key: BENCH_KEY, month: 'TEST', number: 'Д990', client: 'Замір швидкості', item: 'тест', description: '', manager: '',
+    accepted: '', deadline: '', deadline_iso: '', notes: '', status: 'active'
+  };
+}
+
+/** Прибирає тестові рядки TEST/… після заміру. */
+function apiBenchCleanup_() {
+  cleanupTestData();
+  return { cleaned: true };
 }
 
 // ---------- Меню в таблиці ----------

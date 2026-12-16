@@ -99,6 +99,29 @@ function hashHex_(s) {
   return bytes.map(function (b) { return ((b + 256) % 256).toString(16).padStart(2, '0'); }).join('');
 }
 
+// ---------- Заміри часу (відповідь з timing: true) ----------
+
+var PERF_ = null;
+
+function perfReset_() {
+  PERF_ = { t0: Date.now(), ms: {}, n: {} };
+}
+
+function perfAdd_(label, ms) {
+  if (!PERF_) return;
+  PERF_.ms[label] = (PERF_.ms[label] || 0) + ms;
+  PERF_.n[label] = (PERF_.n[label] || 0) + 1;
+}
+
+function timed_(label, fn) {
+  var t = Date.now();
+  try { return fn(); } finally { perfAdd_(label, Date.now() - t); }
+}
+
+function perfReport_() {
+  return PERF_ ? { total_ms: Date.now() - PERF_.t0, ms: PERF_.ms, n: PERF_.n } : null;
+}
+
 // ---------- Таблиця проєкту ----------
 
 function ss_() {
@@ -124,6 +147,10 @@ function normCell_(v) {
 
 /** Читає аркуш у вигляді {sheet, headers, rows:[{_row, ...}]}. */
 function readTable_(name) {
+  return timed_('read:' + name, function () { return readTableRaw_(name); });
+}
+
+function readTableRaw_(name) {
   var sh = sheet_(name);
   var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
   if (lastRow < 1 || lastCol < 1) fail_('server', 'Аркуш «' + name + '» порожній. Запустіть setup().');
@@ -161,6 +188,7 @@ function rowFormats_(table) {
 }
 
 function appendRow_(table, obj) {
+  var t0 = Date.now();
   var row = table.sheet.getLastRow() + 1;
   var range = table.sheet.getRange(row, 1, 1, table.headers.length);
   range.setNumberFormats([rowFormats_(table)]);
@@ -168,6 +196,7 @@ function appendRow_(table, obj) {
   var copy = { _row: row };
   table.headers.forEach(function (h) { if (h) copy[h] = obj[h] == null ? '' : obj[h]; });
   table.rows.push(copy);
+  perfAdd_('write:' + table.name, Date.now() - t0);
   return copy;
 }
 
@@ -177,7 +206,9 @@ function updateRow_(table, rowObj, patch) {
     if (rowObj[k] !== patch[k]) { rowObj[k] = patch[k]; changed = true; }
   });
   if (!changed) return rowObj;
+  var t0 = Date.now();
   table.sheet.getRange(rowObj._row, 1, 1, table.headers.length).setValues([rowValues_(table, rowObj)]);
+  perfAdd_('write:' + table.name, Date.now() - t0);
   return rowObj;
 }
 
@@ -191,12 +222,15 @@ function db_() {
 
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(25000)) fail_('server', 'Сервер зайнятий, спробуйте ще раз.');
+  var got = timed_('lock_wait', function () { return lock.tryLock(25000); });
+  if (!got) fail_('server', 'Сервер зайнятий, спробуйте ще раз.');
+  var t0 = Date.now();
   try {
     return fn();
   } finally {
-    SpreadsheetApp.flush();
+    timed_('flush', function () { SpreadsheetApp.flush(); });
     lock.releaseLock();
+    perfAdd_('lock_held', Date.now() - t0);
   }
 }
 

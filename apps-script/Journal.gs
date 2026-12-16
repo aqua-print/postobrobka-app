@@ -8,6 +8,7 @@
 
 var JOURNAL_CACHE_SECONDS = 60;
 var TEST_JOURNAL_ = null; // тести підміняють журнал, щоб не читати справжній
+var TEST_JOURNAL_EXTRA_ = null; // замір швидкості: справжній журнал + тестові замовлення TEST/…
 
 var JOURNAL_FIELDS = [
   { key: 'manager', names: ['менеджер'] },
@@ -157,15 +158,24 @@ function journalCacheKey_() {
  */
 function getJournal_(force) {
   if (TEST_JOURNAL_) return TEST_JOURNAL_;
+  var r = getJournalBase_(force);
+  if (!TEST_JOURNAL_EXTRA_) return r;
+  var orders = {};
+  Object.keys(r.orders).forEach(function (k) { orders[k] = r.orders[k]; });
+  Object.keys(TEST_JOURNAL_EXTRA_).forEach(function (k) { orders[k] = TEST_JOURNAL_EXTRA_[k]; });
+  return { orders: orders, currentMonth: r.currentMonth };
+}
+
+function getJournalBase_(force) {
   var cache = CacheService.getScriptCache();
   var key = journalCacheKey_();
   if (!force) {
-    var hit = cache.get(key);
+    var hit = timed_('journal_cache', function () { return cache.get(key); });
     if (hit) { try { return JSON.parse(hit); } catch (e) { /* читаємо заново */ } }
   }
   var orders = {};
   journalSources_().forEach(function (src) {
-    readJournalSheet_(src.url, src.month, src.label).rows.forEach(function (r) {
+    timed_('journal_read', function () { return readJournalSheet_(src.url, src.month, src.label); }).rows.forEach(function (r) {
       var prev = orders[r.key];
       if (!prev || (prev.status !== 'active' && r.status === 'active')) orders[r.key] = r;
     });
