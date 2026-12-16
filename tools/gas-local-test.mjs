@@ -5,7 +5,7 @@ import { ctx, g, post, project, dec, nov, props, journalWrites } from './gas-moc
 // ---------- Запуск ----------
 let failed = 0;
 function step(name, fn) {
-  try { fn(); console.log('✓ ' + name); } catch (e) { failed++; console.log('✗ ' + name + '\n   ' + (e.stack || e).toString().split('\n').slice(0, 4).join('\n   ')); }
+  try { fn(); console.log('✓ ' + name); } catch (e) { failed++; console.log('✗ ' + name + '\n   ' + (e && e.message ? e.message : String(e))); }
 }
 function assert(c, m) { if (!c) throw new Error(m); }
 

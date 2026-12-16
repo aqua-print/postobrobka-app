@@ -90,6 +90,7 @@ function onOpen() {
     .addItem('Новий місяць…', 'rotateJournalDialog')
     .addItem('Додати / змінити користувача…', 'addUserDialog')
     .addItem('Перерахувати замовлення…', 'recalcOrderDialog')
+    .addItem('Скинути замовлення…', 'resetOrderDialog')
     .addSeparator()
     .addItem('Перевірити журнали', 'testJournal')
     .addItem('Налаштувати аркуші (setup)', 'setup')

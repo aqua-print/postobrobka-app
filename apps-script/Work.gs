@@ -103,19 +103,23 @@ function orderView_(o, stages, pauses, now, warnSec) {
 function buildBoard_(db, session, journal) {
   var now = nowIso_();
   var warnHours = Number(getSetting_('long_stage_warn_hours')) || 4;
-  var stagesBy = groupBy_(db.t('Stages').rows, 'order_key');
-  var pausesBy = groupBy_(db.t('Pauses').rows, 'order_key');
+  var stagesBy = groupByRun_(db.t('Stages').rows);
+  var pausesBy = groupByRun_(db.t('Pauses').rows);
   var known = {};
   var active = null, paused = [];
 
   db.t('Orders').rows.forEach(function (o) {
-    if (!o.order_key) return;
-    known[o.order_key] = true;
-    if (!visibleKey_(o.order_key) || o.state === 'done') return;
+    if (o.order_key) known[o.order_key] = true;
+  });
+  Object.keys(known).forEach(function (key) {
+    if (!visibleKey_(key)) return;
+    var o = findOrder_(db, key); // поточний рядок замовлення; старі/дублікати ігноруються
+    if (o.state === 'done') return;
+    var rk = runKey_(o);
     if (o.state === 'in_progress' && o.current_worker_login === session.login) {
-      if (!active) active = orderView_(o, stagesBy[o.order_key] || [], pausesBy[o.order_key] || [], now, warnHours * 3600);
+      if (!active) active = orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600);
     } else if (o.state === 'paused') {
-      paused.push(orderView_(o, stagesBy[o.order_key] || [], pausesBy[o.order_key] || [], now, warnHours * 3600));
+      paused.push(orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600));
     }
   });
   paused.sort(function (a, b) { return String(a.pause ? a.pause.started_at : '').localeCompare(String(b.pause ? b.pause.started_at : '')); });
@@ -180,8 +184,26 @@ function reqKey_(req) {
   return k;
 }
 
+/**
+ * Поточний рядок замовлення в Orders. Якщо рядків із цим ключем кілька (старий запуск, ручне
+ * видалення не збереглось тощо) — береться останній незавершений, а якщо таких немає — останній.
+ */
 function findOrder_(db, key) {
-  return db.t('Orders').rows.filter(function (o) { return o.order_key === key; })[0] || null;
+  var rows = db.t('Orders').rows.filter(function (o) { return o.order_key === key; });
+  if (!rows.length) return null;
+  var open = rows.filter(function (o) { return o.state !== 'done'; });
+  return (open.length ? open : rows).sort(function (a, b) { return a._row - b._row; }).pop();
+}
+
+/** Ключ запуску: етапи й паузи належать до запуску замовлення (order_key + run_id). */
+function runKey_(r) {
+  return r.order_key + '|' + str_(r.run_id);
+}
+
+function groupByRun_(rows) {
+  var m = {};
+  rows.forEach(function (r) { var k = runKey_(r); (m[k] = m[k] || []).push(r); });
+  return m;
 }
 
 function mustOrder_(db, key) {
@@ -236,27 +258,34 @@ function comment_(req) {
   return req.comment == null ? null : str_(req.comment).slice(0, 500);
 }
 
-function orderStages_(db, key) {
-  return db.t('Stages').rows.filter(function (s) { return s.order_key === key; }).sort(bySeq_);
+/** Етапи поточного запуску замовлення o (рядки-сироти інших запусків не враховуються). */
+function orderStages_(db, o) {
+  var rk = runKey_(o);
+  return db.t('Stages').rows.filter(function (s) { return runKey_(s) === rk; }).sort(bySeq_);
+}
+
+function orderPauses_(db, o) {
+  var rk = runKey_(o);
+  return db.t('Pauses').rows.filter(function (p) { return runKey_(p) === rk; }).sort(byStart_);
 }
 
 function openStage_(db, o) {
-  var open = orderStages_(db, o.order_key).filter(function (s) { return !s.ended_at; });
+  var open = orderStages_(db, o).filter(function (s) { return !s.ended_at; });
   return open.filter(function (s) { return s.stage_id === o.current_stage_id; })[0] || open.pop() || null;
 }
 
-function openPauses_(db, key) {
-  return db.t('Pauses').rows.filter(function (p) { return p.order_key === key && !p.ended_at; }).sort(byStart_);
+function openPauses_(db, o) {
+  return orderPauses_(db, o).filter(function (p) { return !p.ended_at; });
 }
 
-function nextSeq_(db, key) {
-  return orderStages_(db, key).reduce(function (m, s) { return Math.max(m, num_(s.seq)); }, 0) + 1;
+function nextSeq_(db, o) {
+  return orderStages_(db, o).reduce(function (m, s) { return Math.max(m, num_(s.seq)); }, 0) + 1;
 }
 
 function newStage_(db, o, st, session, startedAt, comment) {
   var id = Utilities.getUuid();
   appendRow_(db.t('Stages'), {
-    stage_id: id, order_key: o.order_key, seq: nextSeq_(db, o.order_key), stage_type: st.stage_type,
+    stage_id: id, order_key: o.order_key, run_id: str_(o.run_id), seq: nextSeq_(db, o), stage_type: st.stage_type,
     custom_text: st.custom_text, started_at: startedAt, ended_at: '', work_sec: '', worker: session.name, comment: comment || ''
   });
   return id;
@@ -300,8 +329,8 @@ function apiGetOrder_(req, session) {
   var db = db_();
   var o = mustOrder_(db, key);
   var now = nowIso_();
-  var stages = orderStages_(db, key);
-  var pauses = db.t('Pauses').rows.filter(function (p) { return p.order_key === key; }).sort(byStart_);
+  var stages = orderStages_(db, o);
+  var pauses = orderPauses_(db, o);
   var view = orderView_(o, stages, pauses, now, (Number(getSetting_('long_stage_warn_hours')) || 4) * 3600);
   var pauseViews = pauses.map(function (p) {
     return {
@@ -331,7 +360,7 @@ function apiStart_(req, session) {
       order_key: key, month: j.month, number: j.number, client: j.client, item: j.item, description: j.description,
       manager: j.manager, accepted_date: j.accepted, deadline: j.deadline, state: 'in_progress', journal_closed: false,
       started_at: now, finished_at: '', current_stage_id: '', work_sec: 0, wait_sec: 0, stages_count: 0,
-      worker: session.name, current_worker_login: session.login
+      worker: session.name, current_worker_login: session.login, run_id: Utilities.getUuid()
     });
     var id = newStage_(db, o, st, session, now, comment_(req));
     updateRow_(db.t('Orders'), o, { current_stage_id: id });
@@ -364,7 +393,8 @@ function apiUpdateStage_(req, session) {
     if (!s || !visibleKey_(s.order_key)) fail_('not_found', 'Етап не знайдено.');
     if (s.ended_at) fail_('bad_state', 'Етап уже закритий. Виправити його може адміністратор у таблиці.');
     var o = findOrder_(db, s.order_key);
-    if (o && o.state === 'done') fail_('bad_state', stateMsg_(o));
+    if (!o || runKey_(o) !== runKey_(s)) fail_('bad_state', 'Етап належить до попереднього запуску замовлення.');
+    if (o.state === 'done') fail_('bad_state', stateMsg_(o));
     var st = stageInput_(db, req);
     var patch = { stage_type: st.stage_type, custom_text: st.custom_text };
     var c = comment_(req);
@@ -380,10 +410,10 @@ function apiPause_(req, session) {
     if (o.state === 'paused') fail_('bad_state', 'Замовлення ' + o.number + ' вже на паузі.');
     requireOwnInProgress_(o, session);
     var r = reasonInput_(db, req);
-    if (openPauses_(db, key).length) fail_('bad_state', 'Замовлення ' + o.number + ' вже на паузі.');
+    if (openPauses_(db, o).length) fail_('bad_state', 'Замовлення ' + o.number + ' вже на паузі.');
     var cur = openStage_(db, o);
     appendRow_(db.t('Pauses'), {
-      pause_id: Utilities.getUuid(), order_key: key, stage_id: cur ? cur.stage_id : '', reason: r.reason,
+      pause_id: Utilities.getUuid(), order_key: key, run_id: str_(o.run_id), stage_id: cur ? cur.stage_id : '', reason: r.reason,
       custom_reason: r.custom_reason, started_at: nowIso_(), ended_at: '', duration_sec: '', worker: session.name, resumed_by: ''
     });
     // current_worker_login лишається: за ним resume визначає, той самий працівник чи інший.
@@ -399,7 +429,7 @@ function apiResume_(req, session) {
     if (o.state !== 'paused') fail_('bad_state', stateMsg_(o));
     ensureNoActive_(db, session, key);
     var now = nowIso_();
-    var ps = openPauses_(db, key);
+    var ps = openPauses_(db, o);
     var stage = openStage_(db, o);
     var sameWorker = o.current_worker_login === session.login;
     ps.forEach(function (p) { updateRow_(db.t('Pauses'), p, { ended_at: now, resumed_by: session.name }); });
@@ -423,11 +453,11 @@ function apiFinish_(req, session) {
       fail_('bad_state', 'Замовлення ' + o.number + ' зараз у роботі в іншого працівника.');
     }
     var now = nowIso_();
-    var ps = openPauses_(db, key);
+    var ps = openPauses_(db, o);
     // Якщо завершують із паузи — робота закінчилась у момент паузи, а пауза до «зараз» — очікування.
     var stageEnd = ps.length ? ps[0].started_at : now;
     ps.forEach(function (p) { updateRow_(db.t('Pauses'), p, { ended_at: now }); });
-    orderStages_(db, key).forEach(function (s) { if (!s.ended_at) updateRow_(db.t('Stages'), s, { ended_at: stageEnd }); });
+    orderStages_(db, o).forEach(function (s) { if (!s.ended_at) updateRow_(db.t('Stages'), s, { ended_at: stageEnd }); });
     updateRow_(db.t('Orders'), o, { state: 'done', finished_at: now, current_stage_id: '', current_worker_login: '' });
     recalc_(db, key);
     writeBackDone_(o); // вимкнено, поки write_back_enabled ≠ TRUE
@@ -441,8 +471,8 @@ function recalc_(db, key) {
   var O = db.t('Orders'), ST = db.t('Stages'), PA = db.t('Pauses');
   var o = findOrder_(db, key);
   if (!o) return null;
-  var stages = orderStages_(db, key);
-  var pauses = PA.rows.filter(function (p) { return p.order_key === key; });
+  var stages = orderStages_(db, o);
+  var pauses = orderPauses_(db, o);
   var work = 0, wait = 0, open = null;
 
   pauses.forEach(function (p) {
@@ -480,7 +510,7 @@ function recalcOrder(order_key) {
 function recalcAllOrders() {
   return withLock_(function () {
     var db = db_();
-    var keys = db.t('Orders').rows.map(function (o) { return o.order_key; }).filter(Boolean);
+    var keys = db.t('Orders').rows.map(function (o) { return o.order_key; }).filter(function (k, i, a) { return k && a.indexOf(k) === i; });
     keys.forEach(function (k) { recalc_(db, k); });
     Logger.log('Перераховано замовлень: ' + keys.length);
     return keys.length;

@@ -381,6 +381,48 @@ function testScenarioBody_() {
     assertEq_(g3.stages[0].ended_at, ok(call('getOrder', { order_key: 'TEST/Д903' }, A), '').pauses[0].started_at, 'етап закрито в момент паузи');
     assert_(g3.wait_sec >= 1, 'пауза до завершення — очікування');
 
+    // Рядки-сироти (випадок 2026-12/Д41): рядок Orders видалено вручну, Stages лишились.
+    deleteTestRows_('Orders', function (r) { return r.order_key === K2; });
+    b = ok(call('getBoard', {}, A), 'board після видалення рядка Orders');
+    assert_(b.available.some(function (x) { return x.order_key === K2; }), 'K2 знову в доступних');
+    b = ok(call('start', { order_key: K2, stage_type: type2, client_action_id: aid() }, A), 'K2: почати вдруге');
+    assertEq_(b.active.stage.seq, 1, 'K2: новий запуск починається з етапу 1, старі етапи не рахуються');
+    assertEq_(b.active.stages_count, 1, 'K2: у запуску 1 етап');
+    ok(call('pause', { order_key: K2, reason: reason, client_action_id: aid() }, A), 'K2: пауза');
+    ok(call('finish', { order_key: K2, client_action_id: aid() }, A), 'K2: завершити з паузи після перезапуску');
+    var gk2 = ok(call('getOrder', { order_key: K2 }, A), 'getOrder K2').order;
+    assertEq_(gk2.stages_count, 1, 'K2: підсумки лише по новому запуску');
+
+    // Старий рядок done поруч із новим (видалення не збереглось): сервер дивиться на поточний рядок.
+    var K4 = 'TEST/Д904';
+    TEST_JOURNAL_.orders[K4] = jrow(K4, 'Тест-клієнт 4', '');
+    ok(call('start', { order_key: K4, stage_type: type1, client_action_id: aid() }, A), 'K4: почати');
+    withLock_(function () {
+      // Старий рядок done має стояти ВИЩЕ поточного: додаємо його, потім переносимо поточний рядок у кінець.
+      var cur = readTable_('Orders').rows.filter(function (r) { return r.order_key === K4; })[0];
+      var copy = {};
+      Object.keys(cur).forEach(function (k) { if (k !== '_row') copy[k] = cur[k]; });
+      appendRow_(readTable_('Orders'), { order_key: K4, month: 'TEST', number: 'Д904', state: 'done', run_id: 'old-run',
+        started_at: '2026-01-01T00:00:00Z', finished_at: '2026-01-01T01:00:00Z', work_sec: 3600, wait_sec: 0, stages_count: 1 });
+      readTable_('Orders').sheet.deleteRow(cur._row);
+      appendRow_(readTable_('Orders'), copy);
+      var keys = readTable_('Orders').rows.filter(function (r) { return r.order_key === K4; }).map(function (r) { return r.state; }).join(',');
+      assertEq_(keys, 'done,in_progress', 'K4: старий рядок done вище поточного');
+      appendRow_(readTable_('Stages'), { stage_id: 'old-stage', order_key: K4, run_id: 'old-run', seq: 1, stage_type: type1,
+        started_at: '2026-01-01T00:00:00Z', ended_at: '2026-01-01T01:00:00Z', work_sec: 3600 });
+    });
+    b = ok(call('pause', { order_key: K4, reason: reason, client_action_id: aid() }, A), 'K4: пауза при старому рядку done');
+    assert_(b.paused.some(function (x) { return x.order_key === K4 && x.stage.seq === 1; }), 'K4 на паузі, етап 1');
+    ok(call('finish', { order_key: K4, client_action_id: aid() }, A), 'K4: завершити — не «вже завершене»');
+
+    // Скидання замовлення: видаляє всі рядки (усі запуски) з Orders, Stages, Pauses.
+    var cnt = countOrderRows_(K4);
+    assert_(cnt.Orders === 2 && cnt.Stages === 2 && cnt.Pauses === 1, 'K4 до скидання: ' + JSON.stringify(cnt));
+    var res = resetOrder_(K4);
+    assertEq_(JSON.stringify(res), JSON.stringify({ Pauses: 1, Stages: 2, Orders: 2 }), 'видалено рядки K4');
+    assertEq_(JSON.stringify(countOrderRows_(K4)), JSON.stringify({ Orders: 0, Stages: 0, Pauses: 0 }), 'K4 повністю прибрано');
+    assert_(countOrderRows_(K1).Orders === 1, 'інші замовлення не зачеплено');
+
     Logger.log('testScenario: OK');
   } finally {
     cleanupTestData();

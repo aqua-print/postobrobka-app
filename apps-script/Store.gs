@@ -11,15 +11,15 @@ var SCHEMA = {
     ['description', 't'], ['manager', 't'], ['accepted_date', 't'], ['deadline', 't'],
     ['state', 't'], ['journal_closed', 'b'], ['started_at', 't'], ['finished_at', 't'],
     ['current_stage_id', 't'], ['work_sec', 'n'], ['wait_sec', 'n'], ['stages_count', 'n'],
-    ['worker', 't'], ['current_worker_login', 't']
+    ['worker', 't'], ['current_worker_login', 't'], ['run_id', 't']
   ],
   Stages: [
     ['stage_id', 't'], ['order_key', 't'], ['seq', 'n'], ['stage_type', 't'], ['custom_text', 't'],
-    ['started_at', 't'], ['ended_at', 't'], ['work_sec', 'n'], ['worker', 't'], ['comment', 't']
+    ['started_at', 't'], ['ended_at', 't'], ['work_sec', 'n'], ['worker', 't'], ['comment', 't'], ['run_id', 't']
   ],
   Pauses: [
     ['pause_id', 't'], ['order_key', 't'], ['stage_id', 't'], ['reason', 't'], ['custom_reason', 't'],
-    ['started_at', 't'], ['ended_at', 't'], ['duration_sec', 'n'], ['worker', 't'], ['resumed_by', 't']
+    ['started_at', 't'], ['ended_at', 't'], ['duration_sec', 'n'], ['worker', 't'], ['resumed_by', 't'], ['run_id', 't']
   ],
   StageTypes: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   PauseReasons: [['name', 't'], ['active', 'b'], ['sort', 'n']],
@@ -129,6 +129,8 @@ function readTable_(name) {
   if (lastRow < 1 || lastCol < 1) fail_('server', 'Аркуш «' + name + '» порожній. Запустіть setup().');
   var values = sh.getRange(1, 1, lastRow, lastCol).getValues();
   var headers = values[0].map(function (h) { return String(h).trim(); });
+  var missing = (SCHEMA[name] || []).map(function (c) { return c[0]; }).filter(function (c) { return headers.indexOf(c) < 0; });
+  if (missing.length) fail_('server', 'На аркуші «' + name + '» немає стовпців ' + missing.join(', ') + '. Запустіть «Постобробка → Налаштувати аркуші (setup)».');
   var rows = [];
   for (var i = 1; i < values.length; i++) {
     var r = values[i];
@@ -306,4 +308,78 @@ function activeList_(db, name) {
     .filter(function (r) { return str_(r.name) && bool_(r.active) && str_(r.name) !== OTHER; })
     .sort(function (a, b) { return num_(a.sort) - num_(b.sort) || String(a.name).localeCompare(String(b.name), 'uk'); })
     .map(function (r) { return str_(r.name); });
+}
+
+// ---------- Скидання замовлення ----------
+
+/**
+ * Видаляє з аркуша рядки, для яких pred(рядок) = true. Під блокуванням, знизу вгору;
+ * перед кожним видаленням перечитує саме цей рядок і перевіряє pred ще раз.
+ */
+function deleteRowsWhere_(sheetName, pred) {
+  var t = readTable_(sheetName);
+  var targets = t.rows.filter(pred).map(function (r) { return r._row; }).sort(function (a, b) { return b - a; });
+  targets.forEach(function (rowNum) {
+    var vals = t.sheet.getRange(rowNum, 1, 1, t.headers.length).getValues()[0];
+    var obj = {};
+    t.headers.forEach(function (h, i) { if (h) obj[h] = normCell_(vals[i]); });
+    if (!pred(obj)) throw new Error('Рядок ' + rowNum + ' аркуша ' + sheetName + ' змінився під час видалення — зупинено, нічого більше не видалено.');
+    t.sheet.deleteRow(rowNum);
+  });
+  return targets.length;
+}
+
+/** Скільки рядків замовлення є в Orders, Stages, Pauses (усі запуски, зокрема рядки-сироти). */
+function countOrderRows_(key) {
+  var res = {};
+  ['Orders', 'Stages', 'Pauses'].forEach(function (name) {
+    res[name] = readTable_(name).rows.filter(function (r) { return r.order_key === key; }).length;
+  });
+  return res;
+}
+
+/**
+ * Видаляє ВСІ рядки замовлення (усі запуски) з Pauses, Stages і Orders. Журнал не змінюється.
+ * Замовлення зі статусом «Прийнято в роботу» знову з'явиться в доступних.
+ */
+function resetOrder_(key) {
+  key = str_(key);
+  if (!/^[^/]+\/\S+$/.test(key)) throw new Error('Ключ замовлення має вигляд 2026-12/Д41.');
+  return withLock_(function () {
+    var res = {};
+    ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
+      res[name] = deleteRowsWhere_(name, function (r) { return r.order_key === key; });
+    });
+    Logger.log('Скинуто ' + key + ': ' + JSON.stringify(res));
+    return res;
+  });
+}
+
+/** Меню «Постобробка → Скинути замовлення…». Лише для власника таблиці. */
+function resetOrderDialog() {
+  var ui = SpreadsheetApp.getUi();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var me = '', owner = '';
+  try { me = Session.getActiveUser().getEmail(); } catch (e) { me = ''; }
+  try { owner = ss.getOwner() ? ss.getOwner().getEmail() : ''; } catch (e) { owner = ''; }
+  if (!me || !owner || me.toLowerCase() !== owner.toLowerCase()) {
+    ui.alert('Скидати замовлення може лише адміністратор — власник таблиці.');
+    return;
+  }
+  var r = ui.prompt('Скинути замовлення', 'Ключ замовлення, напр. 2026-12/Д41.\nБуде видалено ВСІ його рядки з Orders, Stages і Pauses. Журнал не змінюється.', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var key = str_(r.getResponseText());
+  try {
+    var c = countOrderRows_(key);
+    var total = c.Orders + c.Stages + c.Pauses;
+    if (!total) { ui.alert('Рядків замовлення ' + key + ' не знайдено.'); return; }
+    var ok = ui.alert('Підтвердження',
+      'Видалити замовлення ' + key + '?\n\nOrders: ' + c.Orders + ' рядк.\nStages: ' + c.Stages + ' рядк.\nPauses: ' + c.Pauses +
+      ' рядк.\n\nЦе не можна скасувати (лише через Файл → Історія версій).', ui.ButtonSet.YES_NO);
+    if (ok !== ui.Button.YES) return;
+    var res = resetOrder_(key);
+    ui.alert('Видалено: Orders ' + res.Orders + ', Stages ' + res.Stages + ', Pauses ' + res.Pauses + '.');
+  } catch (e) {
+    ui.alert(e.message);
+  }
 }
