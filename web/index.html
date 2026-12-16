@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F2F4F6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14181C" media="(prefers-color-scheme: dark)">
+  <title>Постобробка</title>
+  <script>
+    // Тема до першого малювання, щоб не блимало.
+    (function () { try { var t = localStorage.getItem('postobrobka_theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- Вхід -->
+  <section id="login-view" class="login" hidden>
+    <form id="login-form" class="login__card" novalidate>
+      <h1 class="login__title">Постобробка</h1>
+      <p class="login__sub">Увійдіть, щоб почати роботу</p>
+      <label class="field">
+        <span class="field__label">Логін</span>
+        <input id="login-login" class="input" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label class="field">
+        <span class="field__label">Пароль</span>
+        <input id="login-password" class="input" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="login-error" class="login__error" role="alert" hidden></p>
+      <button id="login-submit" class="btn btn--primary btn--block" type="submit">Увійти</button>
+    </form>
+  </section>
+
+  <!-- Застосунок -->
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="topbar__title">
+        <h1>Постобробка</h1>
+        <p id="topbar-sub" class="topbar__sub">&nbsp;</p>
+      </div>
+      <div class="topbar__actions">
+        <button id="btn-refresh" class="icon-btn" type="button" aria-label="Оновити" title="Оновити">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <a id="btn-dashboard" class="icon-btn" href="#" aria-label="Дашборд" title="Дашборд" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V7M17 16v-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </a>
+        <button id="btn-theme" class="icon-btn" type="button" aria-label="Тема" title="Світла / темна тема">
+          <span id="theme-icon" class="theme-icon" aria-hidden="true"></span>
+        </button>
+        <button id="btn-logout" class="icon-btn icon-btn--text" type="button">Вийти</button>
+      </div>
+    </header>
+
+    <div id="net-banner" class="banner banner--danger" role="alert" hidden>
+      <span id="net-banner-text">Немає зв'язку, дію не збережено</span>
+      <button id="net-retry" class="btn btn--small btn--danger" type="button">Повторити</button>
+      <button id="net-close" class="banner__close" type="button" aria-label="Закрити">×</button>
+    </div>
+    <div id="msg-banner" class="banner" role="status" hidden>
+      <span id="msg-banner-text"></span>
+      <button id="msg-close" class="banner__close" type="button" aria-label="Закрити">×</button>
+    </div>
+
+    <main id="board" class="board" aria-busy="true">
+      <div class="board__col">
+        <section aria-labelledby="h-active" id="sec-active"></section>
+        <section aria-labelledby="h-paused" id="sec-paused"></section>
+      </div>
+      <div class="board__col">
+        <section aria-labelledby="h-available" id="sec-available">
+          <h2 id="h-available" class="section-title">Доступні замовлення <span id="available-count"></span></h2>
+          <label class="search">
+            <span class="visually-hidden">Пошук за номером або замовником</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4.5-4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <input id="search" class="search__input" type="search" placeholder="Номер або замовник" autocomplete="off">
+          </label>
+          <div id="available-list"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Вікна (bottom sheet) -->
+  <div id="sheet-root" class="sheet-root" hidden>
+    <div class="sheet-backdrop" data-close></div>
+    <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

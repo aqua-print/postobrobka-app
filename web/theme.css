@@ -1,0 +1,95 @@
+/* theme.css — спільні кольори і база для застосунку і дашборда (копія в обох репозиторіях). */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #F2F4F6;
+  --card: #FFFFFF;
+  --border: #E2E6EA;
+  --text: #14181D;
+  --muted: #5A6470;
+  --primary: #12708C;
+  --on-primary: #FFFFFF;
+  --primary-soft: #E2EFF4;
+  --wait: #E3A62F;
+  --wait-text: #8A5A00;
+  --wait-soft: #FFF4D6;
+  --success: #1E6B43;
+  --danger: #B3123D;
+  --danger-soft: #FCEEF0;
+  --backdrop: rgba(20, 24, 29, 0.45);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #14181C;
+  --card: #1B2026;
+  --border: #2C333B;
+  --text: #E7EBEE;
+  --muted: #9AA5AF;
+  --primary: #2BB3DD;
+  --on-primary: #0C1A20;
+  --primary-soft: #173A47;
+  --wait: #E0A93A;
+  --wait-text: #F0C062;
+  --wait-soft: #3A2F14;
+  --success: #3FB97A;
+  --danger: #F06A8A;
+  --danger-soft: #3A1820;
+  --backdrop: rgba(0, 0, 0, 0.6);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #14181C;
+    --card: #1B2026;
+    --border: #2C333B;
+    --text: #E7EBEE;
+    --muted: #9AA5AF;
+    --primary: #2BB3DD;
+    --on-primary: #0C1A20;
+    --primary-soft: #173A47;
+    --wait: #E0A93A;
+    --wait-text: #F0C062;
+    --wait-soft: #3A2F14;
+    --success: #3FB97A;
+    --danger: #F06A8A;
+    --danger-soft: #3A1820;
+    --backdrop: rgba(0, 0, 0, 0.6);
+  }
+}
+
+:root {
+  --radius-card: 10px;
+  --radius-btn: 8px;
+  --font: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+.tabular { font-variant-numeric: tabular-nums; }
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
