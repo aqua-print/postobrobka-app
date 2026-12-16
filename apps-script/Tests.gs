@@ -3,10 +3,15 @@
  *
  *  testPure()      — логіка без таблиць (заголовки, номери, дати, розрахунок часу).
  *  testJournal()   — ЛИШЕ ЧИТАЄ обидва журнали: вкладка «Поточка», заголовки, доступні замовлення.
- *  testAuth()      — вхід, помилки, блокування, ролі. Створює і видаляє тимчасових користувачів test_*.
+ *  testAuth()      — вхід, помилки, блокування, ролі. Створює і видаляє тимчасових користувачів
+ *                    test_w_<випадкове>, test_m_<випадкове>; видаляє лише їх.
  *  testScenario()  — повний сценарій роботи на тестових замовленнях TEST/… (журнал не читається),
  *                    після тесту рядки TEST/… видаляються.
  *  runAllTests()   — усе разом.
+ *
+ * testAuth і testScenario знімають знімок усіх нетестових рядків Users, Orders, Stages, Pauses
+ * до і після запуску й падають, якщо щось змінилось. Видалення — лише через deleteTestRows_(),
+ * який ніколи не видаляє рядок без test_ (Users) або TEST/ (інші аркуші).
  *
  * Результат — у «Журналі виконання». Помилка тесту = виняток із поясненням.
  */
@@ -27,6 +32,79 @@ function runAllTests() {
   testAuth();
   testScenario();
   Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
+}
+
+// ---------- Захист справжніх даних ----------
+
+var TEST_USER_PREFIX = 'test_';
+var TEST_KEY_PREFIX = 'TEST/';
+var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses'];
+
+function isTestRow_(sheetName, obj) {
+  if (sheetName === 'Users') return normLogin_(obj.login).indexOf(TEST_USER_PREFIX) === 0;
+  return String(obj.order_key || '').indexOf(TEST_KEY_PREFIX) === 0;
+}
+
+/** Знімок усіх НЕтестових рядків аркушів Users, Orders, Stages, Pauses (разом із номерами рядків не порівнюємо — лише вміст). */
+function snapshotRealRows_() {
+  var snap = {};
+  GUARDED_SHEETS.forEach(function (name) {
+    var t = readTable_(name);
+    snap[name] = t.rows.filter(function (r) { return !isTestRow_(name, r); }).map(function (r) {
+      return JSON.stringify(t.headers.map(function (h) { return h ? r[h] : ''; }));
+    });
+  });
+  return snap;
+}
+
+function assertRealRowsUntouched_(before, testName) {
+  var after = snapshotRealRows_();
+  GUARDED_SHEETS.forEach(function (name) {
+    var a = before[name], b = after[name];
+    if (a.length !== b.length) {
+      throw new Error('ТЕСТ ' + testName + ' ЗМІНИВ СПРАВЖНІ ДАНІ: аркуш ' + name + ' — було ' + a.length + ' нетестових рядків, стало ' + b.length +
+        '. Відновіть аркуш через Файл → Історія версій.');
+    }
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) throw new Error('ТЕСТ ' + testName + ' ЗМІНИВ СПРАВЖНІ ДАНІ: аркуш ' + name + ', рядок даних №' + (i + 1) + '.');
+    }
+  });
+  Logger.log(testName + ': справжні рядки Users, Orders, Stages, Pauses не змінено.');
+}
+
+/** Запускає тест і перевіряє, що нетестові рядки лишились як були. */
+function guarded_(testName, fn) {
+  var before = snapshotRealRows_();
+  var err = null;
+  try { fn(); } catch (e) { err = e; }
+  assertRealRowsUntouched_(before, testName);
+  if (err) throw err;
+}
+
+/**
+ * Видаляє рядки аркуша, для яких pred(рядок) = true. Читає аркуш заново під блокуванням,
+ * видаляє знизу вгору і перед кожним видаленням перечитує саме цей рядок і перевіряє pred ще раз.
+ * Рядок, який не є тестовим (isTestRow_), не видаляється ніколи — навіть якщо pred помилково каже «так».
+ */
+function deleteTestRows_(sheetName, pred) {
+  return withLock_(function () {
+    var t = readTable_(sheetName);
+    var targets = t.rows.filter(function (r) { return isTestRow_(sheetName, r) && pred(r); })
+      .map(function (r) { return r._row; })
+      .sort(function (a, b) { return b - a; });
+    var n = 0;
+    targets.forEach(function (rowNum) {
+      var vals = t.sheet.getRange(rowNum, 1, 1, t.headers.length).getValues()[0];
+      var obj = {};
+      t.headers.forEach(function (h, i) { if (h) obj[h] = normCell_(vals[i]); });
+      if (!isTestRow_(sheetName, obj) || !pred(obj)) {
+        throw new Error('Захист: рядок ' + rowNum + ' аркуша ' + sheetName + ' не тестовий — видалення зупинено.');
+      }
+      t.sheet.deleteRow(rowNum);
+      n++;
+    });
+    return n;
+  });
 }
 
 function testPure() {
@@ -87,23 +165,30 @@ function testJournal() {
 }
 
 function testAuth() {
+  guarded_('testAuth', testAuthBody_);
+}
+
+function testAuthBody_() {
   var pw = 'Tst-' + Utilities.getUuid();
-  var users = ['test_worker', 'test_manager'];
+  var suffix = Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+  var W = TEST_USER_PREFIX + 'w_' + suffix, M = TEST_USER_PREFIX + 'm_' + suffix;
+  var users = [W, M];
   try {
-    addUser('test_worker', pw, 'Тест Працівник', 'worker');
-    addUser('test_manager', pw, 'Тест Керівник', 'manager');
+    users.forEach(function (u) { assert_(!findUser_(u), 'тестовий логін ' + u + ' вже існує'); });
+    addUser(W, pw, 'Тест Працівник', 'worker');
+    addUser(M, pw, 'Тест Керівник', 'manager');
 
     var r = handle_({ action: 'getBoard' });
     assertEq_(r.error, 'auth', 'без токена');
     r = handle_({ action: 'getBoard', token: 'nonsense' });
     assertEq_(r.error, 'auth', 'вигаданий токен');
-    r = handle_({ action: 'login', login: 'test_worker', password: pw + 'x' });
+    r = handle_({ action: 'login', login: W, password: pw + 'x' });
     assertEq_(r.error, 'bad_login', 'невірний пароль');
     assertEq_(r.message, BAD_LOGIN_MSG, 'текст помилки входу');
     r = handle_({ action: 'login', login: 'nobody_' + Date.now(), password: pw });
     assertEq_(r.message, BAD_LOGIN_MSG, 'невідомий логін — той самий текст');
 
-    r = handle_({ action: 'login', login: ' TEST_Worker ', password: pw });
+    r = handle_({ action: 'login', login: ' ' + W.toUpperCase() + ' ', password: pw });
     assert_(r.ok && r.data.token && r.data.role === 'worker' && r.data.name === 'Тест Працівник', 'вхід працівника');
     var wt = r.data.token;
     assert_(/^[A-Za-z0-9_-]{40,}$/.test(wt), 'токен base64url');
@@ -112,7 +197,7 @@ function testAuth() {
     var props = PropertiesService.getScriptProperties().getProperties();
     assert_(!Object.keys(props).some(function (k) { return k.indexOf(wt) >= 0 || props[k].indexOf(wt) >= 0; }), 'токен не зберігається у відкритому вигляді');
 
-    r = handle_({ action: 'login', login: 'test_manager', password: pw });
+    r = handle_({ action: 'login', login: M, password: pw });
     var mt = r.data.token;
     assertEq_(handle_({ action: 'getBoard', token: mt }).error, 'forbidden', 'керівник не має доступу до дій застосунку');
     assertEq_(handle_({ action: 'start', token: mt, order_key: 'x' }).error, 'forbidden', 'керівник не може почати');
@@ -121,12 +206,12 @@ function testAuth() {
     assert_(handle_({ action: 'logout', token: wt }).ok, 'вихід');
     assertEq_(handle_({ action: 'me', token: wt }).error, 'auth', 'після виходу токен недійсний');
 
-    for (var i = 0; i < MAX_FAILS; i++) handle_({ action: 'login', login: 'test_worker', password: 'wrong' });
-    r = handle_({ action: 'login', login: 'test_worker', password: pw });
+    for (var i = 0; i < MAX_FAILS; i++) handle_({ action: 'login', login: W, password: 'wrong' });
+    r = handle_({ action: 'login', login: W, password: pw });
     assertEq_(r.error, 'locked', 'після 5 невдалих спроб — блокування навіть з правильним паролем');
 
     var t = readTable_('Users');
-    var row = t.rows.filter(function (x) { return x.login === 'test_worker'; })[0];
+    var row = t.rows.filter(function (x) { return x.login === W; })[0];
     assert_(row.password_hash && row.password_hash !== pw && String(row.password_hash).indexOf(pw) < 0, 'у таблиці лише хеш');
 
     assertEq_(handle_({ action: 'whatever', token: mt }).error, 'validation', 'невідома дія');
@@ -137,28 +222,24 @@ function testAuth() {
   }
 }
 
+/** Видаляє лише рядки Users з точно цими логінами, і лише якщо логін починається з test_. */
 function removeTestUsers_(logins) {
-  withLock_(function () {
-    var t = readTable_('Users');
-    t.rows.filter(function (r) { return logins.indexOf(normLogin_(r.login)) >= 0; })
-      .sort(function (a, b) { return b._row - a._row; })
-      .forEach(function (r) { t.sheet.deleteRow(r._row); });
-  });
+  var list = logins.map(normLogin_).filter(function (l) { return l.indexOf(TEST_USER_PREFIX) === 0; });
+  return deleteTestRows_('Users', function (r) { return list.indexOf(normLogin_(r.login)) >= 0; });
 }
 
-/** Видаляє рядки TEST/… з Orders, Stages, Pauses. */
+/** Видаляє рядки TEST/… з Orders, Stages, Pauses. Інших рядків не чіпає. */
 function cleanupTestData() {
-  withLock_(function () {
-    ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
-      var t = readTable_(name);
-      t.rows.filter(function (r) { return String(r.order_key).indexOf('TEST/') === 0; })
-        .sort(function (a, b) { return b._row - a._row; })
-        .forEach(function (r) { t.sheet.deleteRow(r._row); });
-    });
+  ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
+    deleteTestRows_(name, function (r) { return String(r.order_key).indexOf(TEST_KEY_PREFIX) === 0; });
   });
 }
 
 function testScenario() {
+  guarded_('testScenario', testScenarioBody_);
+}
+
+function testScenarioBody_() {
   var K1 = 'TEST/Д901', K2 = 'TEST/Д902';
   function jrow(key, client, deadlineIso) {
     var num = key.split('/')[1];

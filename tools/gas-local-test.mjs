@@ -176,10 +176,45 @@ step('налаштування журналів', () => {
      setSetting_('journal_previous_month', '2026-11');`);
 });
 g('TEST_SLEEP_MS = 1100');
+
+// Справжні дані ДО тестів: користувач (зокрема з логіном, схожим на тестові) і почате замовлення.
+const dumpReal = () => JSON.stringify(['Users', 'Orders', 'Stages', 'Pauses'].map((n) =>
+  project.getSheetByName(n).data.filter((r) => r.some((v) => v !== '' && v != null))
+    .filter((r) => !String(r[0]).startsWith('test_') && !String(r[1]).startsWith('TEST/') && !String(r[0]).startsWith('TEST/'))));
+step('справжні дані до тестів', () => {
+  g(`addUser('dariia', 'Real-pass-123', 'Дарія', 'admin'); addUser('tester', 'Real-pass-123', 'Тестувальник', 'worker');
+     addUser('worker_test', 'Real-pass-123', 'Ще один', 'worker');`);
+  g(`setSetting_('journal_current_url', 'https://docs.google.com/spreadsheets/d/DEC/edit')`);
+  const t = post({ action: 'login', login: 'dariia', password: 'Real-pass-123' }).data.token;
+  const b = post({ action: 'start', token: t, order_key: '2026-12/Д17', stage_type: 'Поклейка плівки', client_action_id: 'real-1' });
+  assert(b.ok, JSON.stringify(b));
+  assert(post({ action: 'pause', token: t, order_key: '2026-12/Д17', reason: 'Сохне клей', client_action_id: 'real-2' }).ok, 'pause');
+});
+const realBefore = dumpReal();
+
 step('testPure', () => g('testPure()'));
 step('testJournal', () => g('testJournal()'));
 step('testAuth', () => g('testAuth()'));
 step('testScenario', () => g('testScenario()'));
+step('runAllTests', () => g('runAllTests()'));
+step('тести не змінили справжніх рядків Users, Orders, Stages, Pauses', () => {
+  const after = dumpReal();
+  assert(after === realBefore, 'змінено:\n' + realBefore + '\n' + after);
+  const logins = project.getSheetByName('Users').data.map((r) => r[0]);
+  assert(logins.includes('dariia') && logins.includes('tester') && logins.includes('worker_test'), 'користувачі на місці: ' + logins);
+  assert(!logins.some((l) => String(l).startsWith('test_')), 'тестових користувачів прибрано: ' + logins);
+});
+step('захист: deleteTestRows_ не видаляє нетестовий рядок', () => {
+  const n = g(`deleteTestRows_('Users', function () { return true; })`);
+  assert(n === 0, 'видалено ' + n);
+  assert(dumpReal() === realBefore, 'дані змінено');
+});
+step('захист: guarded_ ловить зміну справжніх даних', () => {
+  let caught = '';
+  try { g(`guarded_('demo', function () { var t = readTable_('Users'); updateRow_(t, t.rows[0], { name: 'зіпсовано' }); })`); } catch (e) { caught = e.message; }
+  assert(/ЗМІНИВ СПРАВЖНІ ДАНІ: аркуш Users/.test(caught), 'не спіймано: ' + caught);
+  g(`(function () { var t = readTable_('Users'); updateRow_(t, t.rows[0], { name: 'Дарія' }); })()`);
+});
 
 step('реальний потік через doPost з журналом', () => {
   g(`addUser('ivan', 'pass-Ivan-123', 'Іван', 'worker'); addUser('boss', 'pass-Boss-123', 'Шеф', 'manager');`);
@@ -189,7 +224,7 @@ step('реальний потік через doPost з журналом', () => 
   assert(b.ok, JSON.stringify(b));
   const nums = b.data.available.map((x) => x.number + (x.from_previous ? '(' + x.month + ')' : ''));
   console.log('   доступні: ' + nums.join(', '));
-  assert(nums.join(',') === 'Д31,Д36,Д17,Д40(2026-11)', 'порядок за датою здачі: ' + nums);
+  assert(nums.join(',') === 'Д31,Д36,Д40(2026-11)', 'порядок за датою здачі: ' + nums);
   assert(!b.data.journalError, 'без помилки журналу');
   // Почати Д36
   b = post({ action: 'start', token: t, order_key: '2026-12/Д36', stage_type: 'Поклейка плівки', client_action_id: 'a1' });
