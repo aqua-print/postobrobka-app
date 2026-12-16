@@ -1,6 +1,6 @@
 // Локальна перевірка коду Apps Script без Google (імітація — tools/gas-mock.mjs).
 // Запуск: node tools/gas-local-test.mjs   (без npm-залежностей)
-import { ctx, g, post, project, dec, nov, props, journalWrites, cache } from './gas-mock.mjs';
+import { ctx, g, post, project, dec, nov, props, journalWrites, cache, journals, Spreadsheet, Sheet, HEAD } from './gas-mock.mjs';
 
 // ---------- Запуск ----------
 let failed = 0;
@@ -176,6 +176,82 @@ step('perf.log пише заміри, perfReport рахує медіану', () 
   assert(row && row[1] === 4 && row[2] === 200 && row[4] === 400, 'медіана 200, макс 400, 90 с відкинуто: ' + JSON.stringify(row));
   const ts = project.getSheetByName('Perf').data[1][0];
   assert(typeof ts === 'string' && /^\d{4}-\d\d-\d\dT/.test(ts), 'час записано текстом: ' + ts);
+});
+
+step('дашборд: вхід керівника одразу повертає статистику; працівнику — ні', () => {
+  g(`addUser('boss', 'boss-pass-123', 'Керівник', 'manager')`);
+  const l = post({ action: 'login', login: 'boss', password: 'boss-pass-123', with_board: false, with_stats: { from: '2026-12-01', to: '2026-12-31' } });
+  assert(l.ok && !l.data.board && l.data.stats && l.data.stats.period.from === '2026-12-01', 'stats у вході: ' + JSON.stringify(l).slice(0, 300));
+  assert(l.data.stats.kpi.donePeriod >= 1, 'є завершені в грудні: ' + JSON.stringify(l.data.stats.kpi));
+  const o = l.data.stats.orders[0];
+  assert(o && o.timeline.length && o.timeline.every((x) => x.from <= x.to), 'етапи замовлення по порядку');
+  const w = post({ action: 'login', login: 'perf_w', password: 'perf-pass-123', with_stats: { from: '2026-12-01', to: '2026-12-31' } });
+  assert(w.ok && !w.data.stats, 'працівнику статистика не віддається');
+  assert(post({ action: 'getStats', token: w.data.token, from: '2026-12-01', to: '2026-12-31' }).error === 'forbidden', 'getStats для працівника — forbidden');
+  assert(post({ action: 'getBoard', token: l.data.token }).error === 'forbidden', 'getBoard для керівника — forbidden');
+});
+
+step('новий журнал з застосунку: перевірка, помилки, ротація, повторне додавання, стрічка', () => {
+  const J = (id) => 'https://docs.google.com/spreadsheets/d/' + id + '/edit';
+  const row = (n, st) => [n, 'Оля', 'клієнт ' + n, '02.01.2027', 'виріб', '', st, '20.01', '', '', '', '', ''];
+  journals[J('JAN')] = new Spreadsheet('JAN', [new Sheet('Поточка', [HEAD, row('Д1', 'Прийнято в роботу'), row('Д2', 'Прийнято в роботу'), row('Д3', 'Чернетка')])], 'журнал СІЧЕНЬ 2027');
+  journals[J('NOSHEET')] = new Spreadsheet('NOSHEET', [new Sheet('Аркуш1', [['x']])], 'журнал ЛЮТИЙ 2027');
+  const bad = HEAD.slice(); bad[2] = 'Клієнт';
+  journals[J('BADHEAD')] = new Spreadsheet('BADHEAD', [new Sheet('Поточка', [bad, row('Д1', 'Прийнято в роботу')])], 'журнал ЛЮТИЙ 2027');
+  journals[J('NONAME')] = new Spreadsheet('NONAME', [new Sheet('Поточка', [HEAD, row('Д5', 'Прийнято в роботу')])], 'Нова таблиця');
+  journals[J('OLD')] = new Spreadsheet('OLD', [new Sheet('Поточка', [HEAD])], 'журнал ЖОВТЕНЬ 2026');
+  const before = journalWrites.length;
+
+  g(`addUser('jw', 'jw-pass-1234', 'Журнал Працівник', 'worker')`);
+  const t = post({ action: 'login', login: 'jw', password: 'jw-pass-1234' }).data.token;
+  const chk = (url, month) => post({ action: 'journalCheck', token: t, url, month });
+  const err = (r, text, what) => assert(!r.ok && r.message.includes(text), what + ': ' + JSON.stringify(r));
+
+  err(chk('не посилання'), 'не посилання на Google-таблицю', 'не посилання');
+  err(chk(J('NOACCESS')), 'Немає доступу', 'немає доступу');
+  assert(chk(J('NOACCESS')).message.includes('owner@example.com'), 'у помилці доступу — акаунт скрипта');
+  err(chk(J('NOSHEET')), 'немає вкладки «Поточка»', 'немає вкладки');
+  err(chk(J('BADHEAD')), 'стовпець C: «клієнт» замість «замовник»', 'інші заголовки');
+  err(chk(J('DEC')), 'той самий журнал', 'поточний ще раз');
+  err(chk(J('NOV')), 'попереднього місяця', 'попередній');
+  err(chk(J('OLD')), 'не новіший за поточний', 'старіший місяць');
+  err(chk(J('NONAME'), '2026-12'), 'не новіший за поточний', 'вручну — той самий місяць');
+
+  const ok = chk(J('JAN'));
+  assert(ok.ok && ok.data.fileName === 'журнал СІЧЕНЬ 2027' && ok.data.month === '2027-01' && ok.data.activeCount === 2 && ok.data.headersMatch,
+    'перевірка JAN: ' + JSON.stringify(ok));
+  const nn = chk(J('NONAME'));
+  assert(nn.ok && nn.data.needMonth && !nn.data.month && nn.data.suggestMonth === '2027-01', 'місяць не визначено → вибір вручну: ' + JSON.stringify(nn.data));
+  assert(journalWrites.length === before, 'журнали лише прочитано');
+
+  // Board before: today (2026-12) is not newer than current (2026-12) → no reminder
+  let b = post({ action: 'getBoard', token: t });
+  assert(b.ok && b.data.journalReminder === null, 'стрічки немає: ' + JSON.stringify(b.data.journalReminder));
+  // Pretend the journal month is behind → reminder for the current Kyiv month
+  g(`setSetting_('journal_current_month', '2026-11'); setSetting_('journal_previous_month', '2026-10');`);
+  b = post({ action: 'getBoard', token: t });
+  assert(b.data.journalReminder && b.data.journalReminder.month === '2026-12' && b.data.journalReminder.label === 'грудень 2026', 'стрічка: ' + JSON.stringify(b.data.journalReminder));
+  g(`setSetting_('journal_current_month', '2026-12'); setSetting_('journal_previous_month', '2026-11');`);
+
+  // Confirm: no month → error; then the real rotation
+  err(post({ action: 'journalConfirm', token: t, url: J('NONAME') }), 'Оберіть місяць', 'підтвердження без місяця');
+  const c = post({ action: 'journalConfirm', token: t, url: J('JAN') });
+  assert(c.ok && c.data.month === '2027-01' && c.data.board, 'підтвердження: ' + JSON.stringify(c).slice(0, 300));
+  const S = g('clearConfig_(); getSettings_()');
+  assert(S.journal_current_url === J('JAN') && S.journal_current_month === '2027-01', 'новий — поточний');
+  assert(S.journal_previous_url === J('DEC') && S.journal_previous_month === '2026-12', 'поточний став попереднім');
+  assert(S.journal_changed_by === 'Журнал Працівник (jw)' && /^\d{4}-\d\d-\d\dT/.test(S.journal_changed_at), 'хто і коли: ' + S.journal_changed_by + ' ' + S.journal_changed_at);
+  const avail = c.data.board.available.map((o) => o.order_key).sort().join(',');
+  assert(avail.includes('2027-01/Д1') && avail.includes('2027-01/Д2') && !avail.includes('Д3') && !avail.includes('2026-11/'), 'доступні з нового і попереднього журналу (без кешу): ' + avail);
+  assert(c.data.board.journalReminder === null, 'після додавання стрічки немає');
+  // Same journal again
+  err(post({ action: 'journalConfirm', token: t, url: J('JAN') }), 'той самий журнал', 'повторне додавання');
+  err(post({ action: 'journalConfirm', token: t, url: J('DEC') }), 'попереднього місяця', 'повернути старий');
+  assert(journalWrites.length === before, 'журнали лише прочитано');
+
+  // Restore for the next steps
+  g(`setSetting_('journal_current_url', '${J('DEC')}'); setSetting_('journal_current_month', '2026-12');
+     setSetting_('journal_previous_url', '${J('NOV')}'); setSetting_('journal_previous_month', '2026-11');`);
 });
 
 step('rotateJournal', () => {

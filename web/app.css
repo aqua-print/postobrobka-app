@@ -288,3 +288,23 @@
 /* Дія зберігається у фоні: екран уже змінився, інші кнопки дій неактивні до відповіді. */
 body.is-pending #board [data-act] { opacity: .55; pointer-events: none; }
 body.is-pending #btn-refresh svg { animation: spin .8s linear infinite; }
+
+/* Меню «⋯» у шапці */
+.menu-wrap { position: relative; }
+.icon-btn circle { fill: currentColor; }
+.menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 200px; padding: 6px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card);
+}
+.menu__item {
+  display: block; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 8px;
+  background: none; color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer;
+}
+.menu__item:hover, .menu__item:focus-visible { background: var(--primary-soft); outline: none; }
+
+/* Новий журнал */
+.check-list { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 15px; }
+.check-list li { display: flex; gap: 8px; align-items: baseline; }
+.check-list .ok { color: var(--success); font-weight: 600; flex: none; }
+.check-list b { font-weight: 600; }
+.link-btn--inline { margin-left: 6px; }

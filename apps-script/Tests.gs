@@ -31,6 +31,8 @@ function runAllTests() {
   testJournal();
   testAuth();
   testScenario();
+  testStats();
+  testNewJournal();
   Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
 }
 
@@ -243,6 +245,117 @@ function cleanupTestData() {
 
 function testScenario() {
   guarded_('testScenario', testScenarioBody_);
+}
+
+/**
+ * New month journal: month from the file name, reminder by date, errors that need no spreadsheet.
+ * Read-only: does not open journals and does not change Settings (full rotation is checked locally).
+ */
+function testNewJournal() {
+  assertEq_(monthFromName_('журнал СІЧЕНЬ 2027', '2026-12'), '2027-01', 'СІЧЕНЬ 2027');
+  assertEq_(monthFromName_('Журнал грудня 2026 (копія)', '2026-11'), '2026-12', 'грудня 2026');
+  assertEq_(monthFromName_('Поточка 01.2027', '2026-12'), '2027-01', '01.2027');
+  assertEq_(monthFromName_('journal 2027-02', '2026-12'), '2027-02', '2027-02');
+  assertEq_(monthFromName_('журнал ЛЮТИЙ', '2026-12'), '2027-02', 'без року — найближчий після поточного');
+  assertEq_(monthFromName_('журнал ГРУДЕНЬ', '2026-11'), '2026-12', 'без року, той самий рік');
+  assertEq_(monthFromName_('журнал вересень 2026', '2026-12'), '2026-09', 'вересень ≠ березень');
+  assertEq_(monthFromName_('журнал березень 2027', '2026-12'), '2027-03', 'березень');
+  assertEq_(monthFromName_('Нова таблиця', '2026-12'), '', 'місяць не визначено');
+  assertEq_(monthLabel_('2027-01'), 'січень 2027', 'назва місяця');
+
+  var cur = getSetting_('journal_current_month');
+  function at(ym, day, hhmm) { return new Date(kyivDayStartIso_(ym + '-' + day)).getTime() + (hhmm || 0) * 60000; }
+  var next = nextMonth_(cur);
+  assertEq_(journalReminder_(new Date(at(cur, '15'))), null, 'у поточному місяці стрічки немає');
+  assertEq_(journalReminder_(new Date(at(cur, '01') + 30 * 60000 - 3600000)), null, 'за годину до 1-го (за Києвом) ще немає');
+  var r = journalReminder_(new Date(at(next, '01', 30)));
+  assert_(r && r.month === next && r.label === monthLabel_(next), '1-го о 00:30 за Києвом — стрічка «' + monthLabel_(next) + '»: ' + JSON.stringify(r));
+
+  var W = { login: 'test_w', name: 'Тест', role: 'worker' };
+  var M = { login: 'test_m', name: 'Тест', role: 'manager' };
+  function errIs(res, code, text, what) {
+    assert_(!res.ok && res.error === code && res.message.indexOf(text) >= 0, what + ': ' + JSON.stringify(res));
+  }
+  errIs(dispatch_('journalCheck', { url: 'https://example.com/x' }, W), 'validation', 'не посилання на Google-таблицю', 'чуже посилання');
+  var S = getSettings_();
+  if (S.journal_current_url) errIs(dispatch_('journalCheck', { url: S.journal_current_url }, W), 'validation', 'той самий журнал', 'поточний журнал ще раз');
+  if (S.journal_previous_url) errIs(dispatch_('journalCheck', { url: S.journal_previous_url }, W), 'validation', 'попереднього місяця', 'попередній журнал');
+  errIs(dispatch_('journalConfirm', { url: 'https://example.com/x' }, M), 'forbidden', '', 'керівник журнал не додає');
+  assertEq_(getSetting_('journal_current_url'), S.journal_current_url, 'налаштування не змінились');
+  Logger.log('testNewJournal: OK (журнали не відкривались, Settings не змінено)');
+}
+
+/** getStats on test rows with known times (TEST/Д95x), including the Kyiv day boundary. */
+function testStats() {
+  guarded_('testStats', testStatsBody_);
+}
+
+function testStatsBody_() {
+  var M = { login: 'test_m', name: 'Тест Керівник', role: 'manager' };
+  var W = { login: 'test_w', name: 'Тест Працівник', role: 'worker' };
+  TEST_MODE_ = true;
+  cleanupTestData();
+  try {
+    var O = readTable_('Orders'), ST = readTable_('Stages'), PA = readTable_('Pauses');
+    function order(n, state, started, finished, work, wait, count) {
+      var o = { order_key: 'TEST/Д' + n, month: 'TEST', number: 'Д' + n, client: 'Тест-клієнт ' + n, item: 'виріб ' + n, description: '',
+        manager: '', accepted_date: '', deadline: '', state: state, journal_closed: false, started_at: started, finished_at: finished,
+        current_stage_id: '', work_sec: work, wait_sec: wait, stages_count: count, worker: 'Тест', current_worker_login: '', run_id: 'r' + n };
+      appendRow_(O, o);
+      return o;
+    }
+    function stage(n, seq, type, custom, from, to, work, comment) {
+      appendRow_(ST, { stage_id: 's' + n + '-' + seq, order_key: 'TEST/Д' + n, run_id: 'r' + n, seq: seq, stage_type: type, custom_text: custom,
+        started_at: from, ended_at: to, work_sec: work, worker: 'Тест', comment: comment || '' });
+    }
+    // Д950: 2 stages, pause inside stage 2 → finished 10.11 (Kyiv)
+    order(950, 'done', '2026-11-10T08:00:00Z', '2026-11-10T09:50:00Z', 6000, 600, 2);
+    stage(950, 1, 'Поклейка плівки', '', '2026-11-10T08:00:00Z', '2026-11-10T08:30:00Z', 1800, 'з двох боків');
+    stage(950, 2, OTHER, 'шліфування', '2026-11-10T08:30:00Z', '2026-11-10T09:50:00Z', 4200);
+    appendRow_(PA, { pause_id: 'p950', order_key: 'TEST/Д950', run_id: 'r950', stage_id: 's950-2', reason: 'Сохне клей', custom_reason: '',
+      started_at: '2026-11-10T09:00:00Z', ended_at: '2026-11-10T09:10:00Z', duration_sec: 600, worker: 'Тест', resumed_by: 'Тест' });
+    // Д951: finished 22:30 UTC on 11.11 = 00:30 on 12.11 in Kyiv
+    order(951, 'done', '2026-11-11T21:30:00Z', '2026-11-11T22:30:00Z', 3600, 0, 1);
+    stage(951, 1, 'Поклейка плівки', '', '2026-11-11T21:30:00Z', '2026-11-11T22:30:00Z', 3600);
+    // Д952: finished 30.11 22:30 UTC = 01.12 in Kyiv → not in November
+    order(952, 'done', '2026-11-30T21:00:00Z', '2026-11-30T22:30:00Z', 5400, 0, 1);
+    stage(952, 1, 'Поклейка плівки', '', '2026-11-30T21:00:00Z', '2026-11-30T22:30:00Z', 5400);
+    // Д953: on pause now
+    order(953, 'paused', '2026-11-20T08:00:00Z', '', 0, 0, 1);
+
+    var errIs = function (r, code, what) { assert_(!r.ok && r.error === code, what + ': ' + JSON.stringify(r)); };
+    errIs(dispatch_('getStats', { from: '2026-11-01', to: '2026-11-30' }, W), 'forbidden', 'працівник не бачить статистику');
+    errIs(dispatch_('getStats', { from: '2026-11-31', to: '2026-11-30' }, M), 'validation', 'неіснуюча дата');
+
+    var r = dispatch_('getStats', { from: '2026-11-01', to: '2026-11-30' }, M);
+    assert_(r.ok, 'getStats: ' + JSON.stringify(r));
+    var s = r.data;
+    assertEq_(s.kpi.donePeriod, 2, 'завершено за листопад (Д952 — вже 1 грудня за Києвом)');
+    assertEq_(s.kpi.paused, 1, 'на паузі');
+    assertEq_(s.kpi.inProgress, 0, 'в роботі');
+    assertEq_(s.kpi.avgWorkSec, 4800, 'середня робота');
+    assertEq_(s.kpi.waitShare, 0.059, 'частка очікування 600 / 10200');
+    assertEq_(s.byDay.length, 30, 'днів у листопаді');
+    assertEq_(s.byDay.filter(function (d) { return d.done; }).map(function (d) { return d.date + ':' + d.done; }).join(','),
+      '2026-11-10:1,2026-11-12:1', 'по днях за київським часом');
+    assertEq_(s.byStage.map(function (b) { return b.type + ':' + b.count + ':' + b.avgSec + ':' + b.minSec + ':' + b.maxSec; }).join(','),
+      'Поклейка плівки:2:2700:1800:3600,' + OTHER + ':1:4200:4200:4200', 'середній час етапу, «Інше» останнім');
+    assertEq_(s.orders.map(function (o) { return o.number; }).join(','), 'Д951,Д950', 'новіші зверху');
+    var t = s.orders[1].timeline;
+    assertEq_(t.map(function (x) { return x.kind + ':' + (x.seq || '') + ':' + x.name + ':' + x.sec; }).join(' | '),
+      'stage:1:Поклейка плівки:1800 | stage:2:шліфування:1800 | pause::Сохне клей:600 | stage:2:шліфування:2400',
+      'етап 2 поділено паузою');
+    assertEq_(t[0].comment, 'з двох боків', 'коментар етапу');
+
+    var day = dispatch_('getStats', { from: '2026-11-12', to: '2026-11-12' }, M).data;
+    assertEq_(day.kpi.donePeriod, 1, 'за день 12.11');
+    assertEq_(day.byDay.length, 14, '«День» — 14 стовпчиків');
+    assertEq_(day.byDay[13].date, '2026-11-12', 'останній — обраний день');
+    Logger.log('testStats: OK');
+  } finally {
+    cleanupTestData();
+    TEST_MODE_ = false;
+  }
 }
 
 function testScenarioBody_() {

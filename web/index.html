@@ -68,9 +68,22 @@
         <button id="btn-theme" class="icon-btn" type="button" aria-label="Тема" title="Світла / темна тема">
           <span id="theme-icon" class="theme-icon" aria-hidden="true"></span>
         </button>
-        <button id="btn-logout" class="icon-btn icon-btn--text" type="button">Вийти</button>
+        <div class="menu-wrap">
+          <button id="btn-menu" class="icon-btn" type="button" aria-label="Меню" title="Меню" aria-haspopup="true" aria-expanded="false" aria-controls="menu">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+          </button>
+          <div id="menu" class="menu" role="menu" hidden>
+            <button type="button" class="menu__item" role="menuitem" data-menu="journal">Новий журнал</button>
+            <button id="btn-logout" type="button" class="menu__item" role="menuitem">Вийти</button>
+          </div>
+        </div>
       </div>
     </header>
+
+    <div id="journal-banner" class="banner banner--warn" role="status" hidden>
+      <span id="journal-banner-text"></span>
+      <button id="journal-add" class="btn btn--small" type="button">Додати</button>
+    </div>
 
     <div id="net-banner" class="banner banner--danger" role="alert" hidden>
       <span id="net-banner-text">Немає зв'язку, дію не збережено</span>

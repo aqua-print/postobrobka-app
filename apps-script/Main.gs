@@ -25,8 +25,10 @@ function actions_() {
     resume: { fn: apiResume_, roles: WORK },
     finish: { fn: apiFinish_, roles: WORK },
     benchCleanup: { fn: apiBenchCleanup_, roles: ['admin'] },
-    'perf.log': { fn: apiPerfLog_, roles: ALL }
-    // getStats (ролі manager, admin) — етап 3.
+    'perf.log': { fn: apiPerfLog_, roles: ALL },
+    getStats: { fn: apiGetStats_, roles: ['manager', 'admin'] },
+    journalCheck: { fn: apiJournalCheck_, roles: WORK },
+    journalConfirm: { fn: apiJournalConfirm_, roles: WORK }
   };
 }
 

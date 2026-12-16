@@ -229,8 +229,9 @@ await step('Немає зв\'язку: екран повертається як 
   await waitFor(sheetOpen, 'вікно');
   await clickText('#sheet [data-pick]', 'Поклейка скотчу');
   await fetch(BASE + '/__dev/offline?on=1');
-  await click('#sheet [data-ok]');
-  assert((await text('.timer-box__stage')).includes('Поклейка скотчу'), 'одразу показано новий етап');
+  // Перевірка в тому ж кроці, що й натискання: без зв'язку відкат настає за мілісекунди.
+  const instant = await ev(`(function(){ document.querySelector('#sheet [data-ok]').click(); return document.querySelector('.timer-box__stage').textContent; })()`);
+  assert(instant.includes('Поклейка скотчу'), 'одразу показано новий етап: ' + instant);
   await waitFor(`!document.getElementById('net-banner').hidden`, 'стрічка «Немає зв\'язку»');
   assert((await text('.timer-box__stage')) === before, 'відкат: ' + await text('.timer-box__stage'));
   await fetch(BASE + '/__dev/offline?on=0');
@@ -274,6 +275,42 @@ await step('Після перезавантаження: одразу з пам\
   await setDelay(400);
 });
 
+await step('Стрічка «Додайте журнал за …» і новий журнал з меню: помилки, перевірка, підтвердження', async () => {
+  await fetch(BASE + '/__dev/journal-month?m=2026-11');
+  await goto('');
+  await waitFor(`!document.getElementById('journal-banner').hidden`, 'жовта стрічка');
+  assert((await text('#journal-banner-text')) === 'Додайте журнал за грудень 2026', await text('#journal-banner-text'));
+  await waitFor(boardIdle, 'board');
+  // Через меню
+  await click('#btn-menu');
+  assert(!(await ev(`document.getElementById('menu').hidden`)), 'меню відкрите');
+  await click('[data-menu=journal]');
+  await waitFor(sheetOpen, 'вікно «Новий журнал»');
+  assert(await ev(`document.getElementById('menu').hidden`), 'меню закрилось');
+  const type = (v) => ev(`var i=document.querySelector('#sheet [data-url]'); i.value=${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); true`);
+  const errShown = `!document.querySelector('#sheet .sheet__error').hidden && !document.querySelector('#sheet [data-ok]').classList.contains('is-loading')`;
+  await type('просто текст');
+  await click('#sheet [data-ok]');
+  await waitFor(errShown, 'помилка посилання');
+  assert((await text('#sheet .sheet__error')).includes('не посилання на Google-таблицю'), await text('#sheet .sheet__error'));
+  await type('https://docs.google.com/spreadsheets/d/DEC/edit');
+  await click('#sheet [data-ok]');
+  await waitFor(errShown, 'помилка «той самий»');
+  assert((await text('#sheet .sheet__error')).includes('той самий журнал'), await text('#sheet .sheet__error'));
+  await type('https://docs.google.com/spreadsheets/d/JAN/edit');
+  await click('#sheet [data-ok]');
+  await waitFor(`!document.querySelector('#sheet [data-result]').hidden`, 'результат перевірки');
+  const res = await text('#sheet [data-result]');
+  assert(res.includes('журнал СІЧЕНЬ 2027') && res.includes('січень 2027') && res.includes('«Прийнято в роботу»: 2'), res);
+  assert((await text('#sheet [data-ok]')) === 'Підтвердити · журнал за січень 2027', await text('#sheet [data-ok]'));
+  await click('#sheet [data-ok]');
+  await waitFor(`document.getElementById('sheet-root').hidden`, 'вікно закрилось');
+  assert((await text('#msg-banner-text')).includes('Журнал за січень 2027 додано'), await text('#msg-banner-text'));
+  assert(await ev(`document.getElementById('journal-banner').hidden`), 'стрічка зникла');
+  assert((await text('#available-list')).includes('січневий клієнт'), 'замовлення нового журналу в доступних');
+  await click('#msg-close');
+});
+
 await step('Тема: перемикач і запам\'ятовування', async () => {
   const t0 = await ev(`getComputedStyle(document.body).backgroundColor`);
   await click('#btn-theme');
@@ -292,6 +329,7 @@ await step('Адмін бачить «Дашборд»', async () => {
 });
 
 await step('Вийти → форма входу, токен прибрано', async () => {
+  await click('#btn-menu');
   await click('#btn-logout');
   await waitFor(`!document.getElementById('login-view').hidden`, 'форма входу');
   assert(!(await ev(`localStorage.getItem('postobrobka_token')`)), 'токен прибрано');

@@ -129,6 +129,7 @@
   }
 
   function logout() {
+    toggleMenu(false);
     Api.call('logout').catch(function () {});
     S.epoch++;                 // запізнілі відповіді вже не малюються
     Api.lockAndClear();        // спершу замок на запис пам'яті, потім витирання
@@ -518,8 +519,16 @@
     }).join('') + '</div>';
   }
 
+  /** Жовта стрічка «Додайте журнал за …», поки журнал нового місяця не додано. */
+  function renderJournalBanner() {
+    var r = S.board && S.board.journalReminder;
+    $('journal-banner').hidden = !r;
+    if (r) $('journal-banner-text').textContent = 'Додайте журнал за ' + r.label;
+  }
+
   function render() {
     if (!S.board) return;
+    renderJournalBanner();
     renderActive();
     renderPaused();
     renderAvailable();
@@ -747,6 +756,101 @@
     runSteps([step], { onBusy: function () { openBusySheet(step, findOrder(key) || o); } });
   }
 
+  // ---------- Меню і новий журнал ----------
+  function toggleMenu(open) {
+    var m = $('menu'), b = $('btn-menu');
+    if (open == null) open = m.hidden;
+    m.hidden = !open;
+    b.setAttribute('aria-expanded', String(open));
+    if (open) { var first = m.querySelector('.menu__item'); if (first) first.focus(); }
+  }
+
+  var MONTHS = ['січень', 'лютий', 'березень', 'квітень', 'травень', 'червень', 'липень', 'серпень', 'вересень', 'жовтень', 'листопад', 'грудень'];
+  function monthLabel(ym) { var m = Number(String(ym).slice(5, 7)); return m ? MONTHS[m - 1] + ' ' + String(ym).slice(0, 4) : ym; }
+
+  /**
+   * «Новий журнал»: посилання → «Перевірити» (сервер лише читає таблицю) → підсумок → «Підтвердити».
+   * Не миттєва дія: тут важливо побачити результат перевірки, тож чекаємо відповідь.
+   */
+  function openJournalSheet() {
+    toggleMenu(false);
+    var cur = S.board && S.board.currentMonth;
+    var info = null;
+    openSheet(
+      (cur ? '<p class="sheet__ctx">Поточний журнал: ' + esc(monthLabel(cur)) + '</p>' : '') +
+      '<h2 id="sheet-title" class="sheet__title">Новий журнал</h2>' +
+      '<p class="sheet__text">Вставте посилання на Google-таблицю журналу нового місяця. Таблиця лише читається, у ній нічого не змінюється.</p>' +
+      '<label class="field"><span class="field__label">Посилання на журнал</span>' +
+      '<input class="input" data-url type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/…"></label>' +
+      '<div data-result hidden></div>' +
+      '<p class="sheet__error" role="alert" hidden></p>' +
+      '<div class="sheet__actions">' +
+      '<button type="button" class="btn btn--primary btn--big btn--block" data-ok disabled>Перевірити</button>' +
+      '<button type="button" class="btn btn--ghost btn--block" data-close>Скасувати</button></div>',
+      function (el) {
+        var url = el.querySelector('[data-url]'), ok = el.querySelector('[data-ok]'), box = el.querySelector('[data-result]');
+        var errBox = el.querySelector('.sheet__error');
+        function err(text) { errBox.textContent = text; errBox.hidden = !text; }
+        function month() { var m = el.querySelector('[data-month]'); return m ? m.value : (info && info.month) || ''; }
+        function update() {
+          if (!info) { ok.textContent = 'Перевірити'; ok.disabled = !url.value.trim(); return; }
+          var m = month();
+          ok.textContent = m ? 'Підтвердити · журнал за ' + monthLabel(m) : 'Оберіть місяць';
+          ok.disabled = !m;
+        }
+        function showResult(d) {
+          info = d;
+          var monthHtml = d.needMonth || d.editMonth
+            ? '<label class="field"><span class="field__label">Місяць журналу' + (d.needMonth ? ' (з назви файлу не визначено)' : '') + '</span>' +
+              '<input class="input" data-month type="month" value="' + esc(d.month || d.suggestMonth || '') + '"></label>'
+            : '<li><span class="ok">✓</span><span>Місяць: <b>' + esc(d.monthLabel) + '</b> (з назви файлу)' +
+              '<button type="button" class="link-btn link-btn--inline" data-edit-month>змінити</button></span></li>';
+          box.innerHTML = '<ul class="check-list">' +
+            '<li><span class="ok">✓</span><span>Файл: <b>' + esc(d.fileName) + '</b></span></li>' +
+            (d.needMonth || d.editMonth ? '' : monthHtml) +
+            '<li><span class="ok">✓</span><span>Вкладка «' + esc(d.sheetName) + '» є</span></li>' +
+            '<li><span class="ok">✓</span><span>Заголовки такі самі, як у поточному журналі</span></li>' +
+            '<li><span class="ok">✓</span><span>«Прийнято в роботу»: <b>' + d.activeCount + '</b></span></li>' +
+            '</ul>' + (d.needMonth || d.editMonth ? monthHtml : '');
+          box.hidden = false;
+          var mi = box.querySelector('[data-month]');
+          if (mi) mi.addEventListener('input', update);
+          var em = box.querySelector('[data-edit-month]');
+          if (em) em.addEventListener('click', function () { d.editMonth = true; showResult(d); var x = box.querySelector('[data-month]'); if (x) x.focus(); });
+          update();
+        }
+        url.addEventListener('input', function () { info = null; box.hidden = true; box.innerHTML = ''; err(''); update(); });
+        ok.addEventListener('click', function () {
+          err('');
+          setLoading(ok, true);
+          if (!info) {
+            Api.call('journalCheck', { url: url.value.trim() }).then(function (d) {
+              setLoading(ok, false); showResult(d);
+            }, function (e) {
+              setLoading(ok, false); update();
+              if (e.code === 'auth') return handleError(e);
+              err(e.code === 'network' ? 'Немає зв\'язку. Спробуйте ще раз.' : e.message);
+            });
+            return;
+          }
+          var m = month();
+          Api.call('journalConfirm', { url: info.url, month: m }).then(function (d) {
+            setLoading(ok, false);
+            closeSheet(true);
+            S.epoch++;
+            setBoard(d.board);
+            showMsg('Журнал за ' + d.monthLabel + ' додано. Попередній тепер — ' + monthLabel(info.currentMonth) + '.', '');
+          }, function (e) {
+            setLoading(ok, false); update();
+            if (e.code === 'auth') return handleError(e);
+            err(e.code === 'network' ? 'Немає зв\'язку, журнал не додано. Спробуйте ще раз.' : e.message);
+          });
+        });
+        update();
+        url.focus();
+      });
+  }
+
   // ---------- Події ----------
   function onBoardClick(ev) {
     var b = ev.target.closest('[data-act]');
@@ -773,6 +877,13 @@
     $('btn-theme').addEventListener('click', toggleTheme);
     $('login-form').addEventListener('submit', onLoginSubmit);
     $('btn-logout').addEventListener('click', logout);
+    $('btn-menu').addEventListener('click', function (ev) { ev.stopPropagation(); toggleMenu(); });
+    $('menu').addEventListener('click', function (ev) {
+      var it = ev.target.closest('[data-menu]');
+      if (it && it.getAttribute('data-menu') === 'journal') openJournalSheet();
+    });
+    document.addEventListener('click', function (ev) { if (!$('menu').hidden && !ev.target.closest('.menu-wrap')) toggleMenu(false); });
+    $('journal-add').addEventListener('click', openJournalSheet);
     $('btn-refresh').addEventListener('click', function () { hideMsg(); loadBoard(true); });
     $('net-retry').addEventListener('click', function () { var f = retryFn; hideNetError(); if (f) f(); });
     $('net-close').addEventListener('click', hideNetError);
@@ -780,7 +891,11 @@
     $('board').addEventListener('click', onBoardClick);
     $('search').addEventListener('input', function () { if (S.board) renderAvailable(); });
     $('sheet-root').addEventListener('click', function (ev) { if (ev.target.closest('[data-close]')) closeSheet(); });
-    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && S.sheet) closeSheet(); });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape') return;
+      if (!$('menu').hidden) { toggleMenu(false); $('btn-menu').focus(); return; }
+      if (S.sheet) closeSheet();
+    });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible' && Api.getToken() && !$('app-view').hidden) loadBoard(false);
     });

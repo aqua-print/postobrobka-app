@@ -96,10 +96,10 @@ function openJournal_(url, label) {
  * Читає вкладку журналу. Повертає {month, headers, cols, rows:[...]},
  * де rows — лише рядки зі статусом active/done.
  */
-function readJournalSheet_(url, month, label) {
+function readJournalSheet_(url, month, label, opened) {
   var S = getSettings_();
   var sheetName = S.journal_sheet_name || 'Поточка';
-  var ss = openJournal_(url, label);
+  var ss = opened || openJournal_(url, label);
   var sh = findSheetByName_(ss, sheetName);
   if (!sh) fail_('journal', 'У журналі ' + label + ' немає вкладки «' + sheetName + '».');
   var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
@@ -239,17 +239,21 @@ function writeBackDone_(order) {
 }
 
 /** Щомісячна зміна журналу: поточний → попередній, новий → поточний. */
-function rotateJournal(newUrl, newMonth) {
+function rotateJournal(newUrl, newMonth, changedBy) {
   newUrl = str_(newUrl); newMonth = str_(newMonth);
   if (!/^https:\/\/docs\.google\.com\/spreadsheets\//.test(newUrl)) throw new Error('Потрібне посилання на Google-таблицю.');
   if (!/^\d{4}-\d{2}$/.test(newMonth)) throw new Error('Місяць у форматі yyyy-MM, напр. 2027-01.');
   return withLock_(function () {
     var S = getSettings_();
     if (S.journal_current_month === newMonth) throw new Error('Цей місяць уже поточний.');
+    var oldCacheKey = journalCacheKey_();
     setSetting_('journal_previous_url', S.journal_current_url);
     setSetting_('journal_previous_month', S.journal_current_month);
     setSetting_('journal_current_url', newUrl);
     setSetting_('journal_current_month', newMonth);
+    setSetting_('journal_changed_by', str_(changedBy) || 'меню таблиці');
+    setSetting_('journal_changed_at', nowIso_());
+    try { CacheService.getScriptCache().remove(oldCacheKey); } catch (e) { /* ок */ }
     var msg = 'Поточний журнал: ' + newMonth + '. Попередній: ' + S.journal_current_month + '.';
     Logger.log(msg);
     return msg;
@@ -263,8 +267,150 @@ function rotateJournalDialog() {
     if (r1.getSelectedButton() !== ui.Button.OK) return;
     var r2 = ui.prompt('Новий місяць', 'Місяць у форматі yyyy-MM (напр. 2027-01):', ui.ButtonSet.OK_CANCEL);
     if (r2.getSelectedButton() !== ui.Button.OK) return;
-    ui.alert(rotateJournal(r1.getResponseText(), r2.getResponseText()));
+    var info = inspectJournal_(r1.getResponseText(), r2.getResponseText());
+    ui.alert(rotateJournal(info.url, info.month, Session.getActiveUser().getEmail() || 'меню таблиці'));
   } catch (e) {
     ui.alert(e.message);
   }
+}
+
+// ---------- New month journal from the app ----------
+// journalCheck: opens the spreadsheet READ-ONLY and reports what it found (or a clear error).
+// journalConfirm: the same checks again, then rotateJournal. getBoard carries journalReminder.
+
+var MONTH_STEMS = ['січ', 'лют', 'берез', 'квіт', 'трав', 'черв', 'лип', 'серп', 'верес', 'жовт', 'листоп', 'груд'];
+var MONTH_NAMES = ['січень', 'лютий', 'березень', 'квітень', 'травень', 'червень', 'липень', 'серпень', 'вересень', 'жовтень', 'листопад', 'грудень'];
+
+function monthLabel_(ym) {
+  var m = Number(String(ym).slice(5, 7));
+  return m >= 1 && m <= 12 ? MONTH_NAMES[m - 1] + ' ' + String(ym).slice(0, 4) : String(ym);
+}
+
+function nextMonth_(ym) {
+  var y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)) + 1;
+  if (m > 12) { m = 1; y++; }
+  return y + '-' + pad2_(m);
+}
+
+/**
+ * Month from a file name: «журнал СІЧЕНЬ 2027» → 2027-01, «Поточка 01.2027» → 2027-01.
+ * Without a year — the nearest such month after currentMonth. '' if not found.
+ */
+function monthFromName_(name, currentMonth) {
+  var t = normText_(name);
+  var m = t.match(/(20\d\d)[-._\/ ](0?[1-9]|1[0-2])(?!\d)/);
+  if (m) return m[1] + '-' + pad2_(Number(m[2]));
+  m = t.match(/(?:^|\D)(0?[1-9]|1[0-2])[-._\/ ](20\d\d)(?!\d)/);
+  if (m) return m[2] + '-' + pad2_(Number(m[1]));
+  var words = t.split(/[^a-zа-яіїєґ']+/);
+  var idx = -1;
+  for (var i = 0; i < words.length && idx < 0; i++) {
+    for (var k = 0; k < MONTH_STEMS.length; k++) if (words[i].indexOf(MONTH_STEMS[k]) === 0) { idx = k; break; }
+  }
+  if (idx < 0) return '';
+  var y = t.match(/(?:^|\D)(20\d\d)(?!\d)/);
+  if (y) return y[1] + '-' + pad2_(idx + 1);
+  var cur = /^\d{4}-\d{2}$/.test(currentMonth) ? currentMonth : Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
+  var cand = cur.slice(0, 4) + '-' + pad2_(idx + 1);
+  return cand > cur ? cand : (Number(cur.slice(0, 4)) + 1) + '-' + pad2_(idx + 1);
+}
+
+function sheetIdFromUrl_(url) {
+  var m = String(url).match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : '';
+}
+
+function scriptAccount_() {
+  try { return Session.getEffectiveUser().getEmail() || ''; } catch (e) { return ''; }
+}
+
+/**
+ * Checks a new journal (read-only). month — chosen by hand (optional).
+ * Returns {url, fileName, month, monthFromName, needMonth, sheetName, activeCount, currentMonth} or fails with a clear message.
+ */
+function inspectJournal_(url, month) {
+  url = str_(url);
+  month = str_(month);
+  var S = getSettings_();
+  var sheetName = S.journal_sheet_name || 'Поточка';
+  var id = sheetIdFromUrl_(url);
+  if (!/^https:\/\/docs\.google\.com\/spreadsheets\//.test(url) || !id) {
+    fail_('validation', 'Це не посилання на Google-таблицю. Скопіюйте адресу з рядка браузера, коли журнал відкрито.');
+  }
+  if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) fail_('validation', 'Місяць у форматі рррр-мм, напр. 2027-01.');
+  if (id === sheetIdFromUrl_(S.journal_current_url)) {
+    fail_('validation', 'Це той самий журнал, що вже поточний (' + monthLabel_(S.journal_current_month) + ').');
+  }
+  if (id === sheetIdFromUrl_(S.journal_previous_url)) {
+    fail_('validation', 'Це журнал попереднього місяця (' + monthLabel_(S.journal_previous_month) + ').');
+  }
+
+  var ss;
+  try {
+    ss = SpreadsheetApp.openByUrl(url);
+  } catch (e) {
+    var who = scriptAccount_();
+    fail_('journal', 'Немає доступу до таблиці. Відкрийте доступ на перегляд для ' + (who || 'акаунта, від імені якого працює облік') +
+      ' (кнопка «Поділитися» в журналі) і перевірте ще раз.');
+  }
+  var fileName = '';
+  try { fileName = ss.getName(); } catch (e) { fileName = ''; }
+
+  var sh = findSheetByName_(ss, sheetName);
+  if (!sh) fail_('journal', 'У таблиці «' + fileName + '» немає вкладки «' + sheetName + '».');
+
+  // Headers A–I must match the current journal (the same columns are read every day).
+  var newHead = sh.getRange(1, 1, 1, Math.max(9, sh.getLastColumn())).getDisplayValues()[0].slice(0, 9).map(normText_);
+  if (S.journal_current_url) {
+    var curSs = openJournal_(S.journal_current_url, 'поточного місяця');
+    var curSh = findSheetByName_(curSs, sheetName);
+    if (curSh) {
+      var curHead = curSh.getRange(1, 1, 1, Math.max(9, curSh.getLastColumn())).getDisplayValues()[0].slice(0, 9).map(normText_);
+      var diffs = [];
+      for (var i = 0; i < 9; i++) {
+        if (newHead[i] !== curHead[i]) diffs.push('стовпець ' + String.fromCharCode(65 + i) + ': «' + (newHead[i] || 'порожньо') + '» замість «' + (curHead[i] || 'порожньо') + '»');
+      }
+      if (diffs.length) fail_('journal', 'Заголовки у вкладці «' + sheetName + '» не такі, як у поточному журналі: ' + diffs.join('; ') + '.');
+    }
+  }
+
+  var fromName = monthFromName_(fileName, S.journal_current_month);
+  var useMonth = month || fromName;
+  if (useMonth && S.journal_current_month && useMonth <= S.journal_current_month) {
+    fail_('validation', 'Місяць журналу (' + monthLabel_(useMonth) + ') не новіший за поточний (' + monthLabel_(S.journal_current_month) + ').');
+  }
+  var j = readJournalSheet_(url, useMonth || 'new', '«' + fileName + '»', ss);
+  return {
+    url: url, fileName: fileName, month: useMonth, monthLabel: useMonth ? monthLabel_(useMonth) : '',
+    monthFromName: fromName, needMonth: !useMonth, sheetName: sheetName, headersMatch: true,
+    activeCount: j.rows.filter(function (r) { return r.status === 'active'; }).length,
+    currentMonth: S.journal_current_month, currentMonthLabel: monthLabel_(S.journal_current_month),
+    suggestMonth: S.journal_current_month ? nextMonth_(S.journal_current_month) : ''
+  };
+}
+
+function apiJournalCheck_(req, session) {
+  return inspectJournal_(req.url, req.month);
+}
+
+function apiJournalConfirm_(req, session) {
+  var info = inspectJournal_(req.url, req.month);
+  if (!info.month) fail_('validation', 'Оберіть місяць журналу.');
+  try {
+    rotateJournal(info.url, info.month, session.name + ' (' + session.login + ')');
+  } catch (e) {
+    if (e.appCode) throw e;
+    fail_('validation', e.message);
+  }
+  clearConfig_();
+  var board = apiGetBoard_({ refresh: true }, session);
+  return { month: info.month, monthLabel: info.monthLabel, board: board };
+}
+
+/** Reminder for getBoard: today's Kyiv month is newer than the current journal → {month, label}. */
+function journalReminder_(now) {
+  var cur = getSetting_('journal_current_month');
+  var today = Utilities.formatDate(now || new Date(), TZ, 'yyyy-MM');
+  if (!/^\d{4}-\d{2}$/.test(cur) || today <= cur) return null;
+  return { month: today, label: monthLabel_(today) };
 }

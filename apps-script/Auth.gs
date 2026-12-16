@@ -79,6 +79,10 @@ function login_(req) {
   if (req.with_board !== false && (role === 'worker' || role === 'admin')) {
     try { out.board = apiGetBoard_({}, sess); } catch (e) { out.boardError = e && e.message ? e.message : 'Не вдалося завантажити дані'; }
   }
+  // Dashboard: one call on login — stats for the requested period right away.
+  if (req.with_stats && (role === 'manager' || role === 'admin')) {
+    try { out.stats = apiGetStats_(req.with_stats, sess); } catch (e) { out.statsError = e && e.message ? e.message : 'Не вдалося завантажити дані'; }
+  }
   return out;
 }
 

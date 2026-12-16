@@ -1,12 +1,15 @@
-// api.js — запити до Apps Script, заміри швидкості, пам'ять останнього board (копія в обох репозиторіях).
+// api.js — запити до Apps Script, заміри швидкості, пам'ять останньої відповіді (однаковий в обох репозиторіях).
+// Ключі localStorage — з префіксом window.STORAGE_PREFIX (config.js): обидва сайти на одному домені,
+// а вхід у застосунок і в дашборд — окремі.
 // POST з Content-Type text/plain, щоб браузер не робив CORS preflight.
 // Підключається в <head>: запит головного екрана стартує ще до завантаження шрифтів і app.js.
 (function () {
   'use strict';
 
-  var TOKEN_KEY = 'postobrobka_token';
-  var BOARD_KEY = 'postobrobka_board';
-  var PERF_KEY = 'postobrobka_perf';
+  var PREFIX = window.STORAGE_PREFIX || 'postobrobka';
+  var TOKEN_KEY = PREFIX + '_token';
+  var BOARD_KEY = PREFIX + '_board';
+  var PERF_KEY = PREFIX + '_perf';
   var BOARD_MAX_AGE = 7 * 24 * 3600 * 1000;
   var APP_VERSION = 'v3'; // потрапляє в заміри: звіт розділяє версії сайту
 
@@ -149,10 +152,10 @@
   }
 
   // ---------- Старт із <head> ----------
-  /** Якщо є токен — одразу просить головний екран. Повертає обіцянку (або null) і запам'ятовує її. */
-  function boot() {
+  /** Якщо є токен — одразу шле перший запит (типово getBoard). Повертає обіцянку або null. */
+  function boot(action, params) {
     if (!window.API_URL || !getToken()) return null;
-    var p = call('getBoard', {});
+    var p = call(action || 'getBoard', params || {});
     p.catch(function () { /* обробить app.js */ });
     return p;
   }

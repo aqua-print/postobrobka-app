@@ -1,0 +1,197 @@
+/**
+ * Stats.gs — getStats: data for the management dashboard (read-only).
+ *
+ * Period: from..to (yyyy-MM-dd, Europe/Kyiv). An order belongs to the period by finished_at,
+ * a stage — by ended_at, a pause — by ended_at. Everything is computed here; the site only draws.
+ * Labels and messages are in Ukrainian (they are shown to users).
+ */
+
+var STATS_MAX_DAYS = 400;
+var STATS_DAY_BARS = 14; // «День»: chart shows the last 14 days ending on the chosen day
+
+/** Kyiv calendar day of an ISO instant: '2026-12-15'. */
+function kyivDay_(iso) {
+  var t = Date.parse(iso);
+  return isNaN(t) ? '' : Utilities.formatDate(new Date(t), TZ, 'yyyy-MM-dd');
+}
+
+/** ISO instant of Kyiv midnight that starts the day ymd (Kyiv is UTC+2 / UTC+3). */
+function kyivDayStartIso_(ymd) {
+  var p = ymd.split('-').map(Number);
+  var utc = Date.UTC(p[0], p[1] - 1, p[2]);
+  for (var h = 2; h <= 3; h++) {
+    var d = new Date(utc - h * 3600000);
+    if (Utilities.formatDate(d, TZ, 'yyyy-MM-dd HH:mm') === ymd + ' 00:00') return d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+  return new Date(utc - 2 * 3600000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function addDays_(ymd, n) {
+  var p = ymd.split('-').map(Number);
+  var d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n));
+  return d.toISOString().slice(0, 10);
+}
+
+function weekday_(ymd) { // 1 = Monday … 7 = Sunday
+  var p = ymd.split('-').map(Number);
+  var w = new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay();
+  return w === 0 ? 7 : w;
+}
+
+function daysBetween_(a, b) {
+  return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
+}
+
+function validDay_(s) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && addDays_(s, 0) === s;
+}
+
+/** Is the ISO instant inside the Kyiv days [from, to]? Bounds are precomputed ISO strings. */
+function inRange_(iso, b) {
+  return !!iso && iso >= b.start && iso < b.end;
+}
+
+function apiGetStats_(req, session) {
+  var from = str_(req.from), to = str_(req.to);
+  if (!validDay_(from) || !validDay_(to)) fail_('validation', 'Період: дати у форматі рррр-мм-дд.');
+  if (to < from) fail_('validation', 'Початок періоду пізніше за кінець.');
+  if (daysBetween_(from, to) > STATS_MAX_DAYS) fail_('validation', 'Завеликий період (більше ' + STATS_MAX_DAYS + ' днів).');
+
+  var now = nowIso_();
+  var today = kyivDay_(now);
+  var weekStart = addDays_(today, 1 - weekday_(today));
+  var bounds = function (a, b) { return { start: kyivDayStartIso_(a), end: kyivDayStartIso_(addDays_(b, 1)) }; };
+  var period = bounds(from, to);
+  var todayB = bounds(today, today);
+  var weekB = bounds(weekStart, addDays_(weekStart, 6));
+  var chartFrom = from === to ? addDays_(to, 1 - STATS_DAY_BARS) : from;
+  var chartB = bounds(chartFrom, to);
+
+  var db = db_();
+  var orders = db.t('Orders').rows.filter(function (o) { return o.order_key && visibleKey_(o.order_key); });
+  var stagesByRun = groupByRun_(db.t('Stages').rows);
+  var pausesByRun = groupByRun_(db.t('Pauses').rows);
+
+  // Finished runs (one Orders row per run; duplicates of the same run are ignored).
+  var seenRun = {};
+  var done = orders.filter(function (o) {
+    if (o.state !== 'done' || !o.finished_at) return false;
+    var rk = runKey_(o);
+    if (seenRun[rk]) return false;
+    seenRun[rk] = true;
+    return true;
+  });
+
+  // Current state: the current row of each order.
+  var inProgress = 0, paused = 0, seenKey = {};
+  orders.forEach(function (o) {
+    if (seenKey[o.order_key]) return;
+    seenKey[o.order_key] = true;
+    var cur = findOrder_(db, o.order_key);
+    if (cur.state === 'in_progress') inProgress++;
+    else if (cur.state === 'paused') paused++;
+  });
+
+  var donePeriod = done.filter(function (o) { return inRange_(o.finished_at, period); });
+  var work = 0, wait = 0;
+  donePeriod.forEach(function (o) { work += num_(o.work_sec); wait += num_(o.wait_sec); });
+
+  // Chart: done per Kyiv day.
+  var perDay = {};
+  done.forEach(function (o) {
+    if (!inRange_(o.finished_at, chartB)) return;
+    var d = kyivDay_(o.finished_at);
+    perDay[d] = (perDay[d] || 0) + 1;
+  });
+  var byDay = [];
+  for (var d = chartFrom; d <= to; d = addDays_(d, 1)) {
+    byDay.push({ date: d, done: perDay[d] || 0, weekend: weekday_(d) >= 6, future: d > today });
+  }
+
+  // Average stage time by type (closed stages ended in the period; all «Інше» — one bar).
+  var types = {};
+  db.t('Stages').rows.forEach(function (s) {
+    if (!s.ended_at || !visibleKey_(s.order_key) || !inRange_(s.ended_at, period)) return;
+    var type = str_(s.stage_type) || OTHER;
+    var sec = num_(s.work_sec);
+    var t = types[type] || (types[type] = { type: type, count: 0, total: 0, minSec: sec, maxSec: sec });
+    t.count++; t.total += sec;
+    t.minSec = Math.min(t.minSec, sec); t.maxSec = Math.max(t.maxSec, sec);
+  });
+  var order = getConfig_().stageTypes;
+  var byStage = Object.keys(types).map(function (k) {
+    var t = types[k];
+    return { type: t.type, count: t.count, avgSec: Math.round(t.total / t.count), minSec: t.minSec, maxSec: t.maxSec };
+  }).sort(function (a, b) {
+    var ia = a.type === OTHER ? 1e9 : order.indexOf(a.type), ib = b.type === OTHER ? 1e9 : order.indexOf(b.type);
+    if (ia < 0) ia = 1e8;
+    if (ib < 0) ib = 1e8;
+    return ia - ib || a.type.localeCompare(b.type, 'uk');
+  });
+
+  var list = donePeriod.slice().sort(function (a, b) { return String(b.finished_at).localeCompare(String(a.finished_at)); })
+    .map(function (o) {
+      var rk = runKey_(o);
+      return {
+        order_key: o.order_key, number: o.number, client: o.client, item: o.item, month: o.month,
+        stages: num_(o.stages_count), workSec: num_(o.work_sec), waitSec: num_(o.wait_sec),
+        startedAt: o.started_at, finishedAt: o.finished_at, worker: o.worker,
+        timeline: timeline_(stagesByRun[rk] || [], pausesByRun[rk] || [])
+      };
+    });
+
+  return {
+    period: { from: from, to: to },
+    today: today,
+    kpi: {
+      doneToday: done.filter(function (o) { return inRange_(o.finished_at, todayB); }).length,
+      doneWeek: done.filter(function (o) { return inRange_(o.finished_at, weekB); }).length,
+      donePeriod: donePeriod.length,
+      inProgress: inProgress,
+      paused: paused,
+      avgWorkSec: donePeriod.length ? Math.round(work / donePeriod.length) : 0,
+      waitShare: work + wait > 0 ? Math.round(wait / (work + wait) * 1000) / 1000 : 0
+    },
+    byDay: byDay,
+    byStage: byStage,
+    orders: list,
+    serverTime: now
+  };
+}
+
+/**
+ * Chronological steps of one run: stages split by their pauses into sub-intervals,
+ * pauses as separate steps between the parts.
+ */
+function timeline_(stages, pauses) {
+  var out = [];
+  stages.slice().sort(bySeq_).forEach(function (s) {
+    if (!s.started_at) return;
+    var end = s.ended_at || nowIso_();
+    var cuts = pauses.filter(function (p) {
+      return p.stage_id === s.stage_id && p.started_at && p.started_at < end && (p.ended_at || end) > s.started_at;
+    }).sort(byStart_);
+    var cur = s.started_at, first = true;
+    function piece(a, b, keepEmpty) {
+      if (b < a || (b === a && !keepEmpty)) return;
+      out.push({ kind: 'stage', seq: num_(s.seq), name: stageName_(s), from: a, to: b, sec: secBetween_(a, b),
+        comment: first ? str_(s.comment) : '', worker: s.worker, part: !first });
+      first = false;
+    }
+    cuts.forEach(function (p) {
+      var p0 = p.started_at > cur ? p.started_at : cur;
+      piece(cur, p0);
+      var p1 = p.ended_at && p.ended_at < end ? p.ended_at : end;
+      if (p1 > cur) cur = p1;
+    });
+    piece(cur, end, first); // a zero-length stage is still shown (0 хв)
+  });
+  pauses.forEach(function (p) {
+    if (!p.started_at) return;
+    var to = p.ended_at || nowIso_();
+    out.push({ kind: 'pause', name: pauseName_(p), from: p.started_at, to: to, sec: secBetween_(p.started_at, to), worker: p.worker });
+  });
+  return out.sort(function (a, b) {
+    return String(a.from).localeCompare(String(b.from)) || (a.kind === 'pause' ? 1 : -1);
+  });
+}

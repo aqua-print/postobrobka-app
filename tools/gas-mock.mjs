@@ -67,8 +67,9 @@ class Sheet {
   deleteRow(r) { this.data.splice(r - 1, 1); }
 }
 class Spreadsheet {
-  constructor(id, sheets) { this.id = id; this.sheets = sheets; }
+  constructor(id, sheets, name) { this.id = id; this.sheets = sheets; this.name = name || id; }
   getId() { return this.id; }
+  getName() { return this.name; }
   getSheets() { return this.sheets.slice(); }
   getSheetByName(n) { return this.sheets.find((s) => s.name === n) || null; }
   insertSheet(n) { const s = new Sheet(n); this.sheets.push(s); return s; }
@@ -87,13 +88,13 @@ const dec = new Spreadsheet('dec', [
     ['д 36', 'Іра', 'пром юа', '11.12.2026', 'поклейка плівки 50 шт', '', ' прийнято  в роботу', '16.12', '', '', '', '', ''],
     ['Д37', 'Іра', 'інше', '11.12.2026', '', '', 'Чернетка', '', '', '', '', '', '']
   ])
-]);
+], 'журнал ГРУДЕНЬ 2026');
 const nov = new Spreadsheet('nov', [
   new Sheet('Поточка', [HEAD,
     ['Д40', 'Оля', 'неоскай', '20.11.2026', 'зразок', '', 'Прийнято в роботу', '19.12', '', '', '', '', ''],
     ['Д17', 'Оля', 'старе', '02.11.2026', '', '', 'Виконано', '', '', '', '', '', '']
   ])
-]);
+], 'журнал ЛИСТОПАД 2026');
 const project = new Spreadsheet('project', [new Sheet('Аркуш1')]);
 const journals = { 'https://docs.google.com/spreadsheets/d/DEC/edit': dec, 'https://docs.google.com/spreadsheets/d/NOV/edit': nov };
 const journalWrites = [];
@@ -126,6 +127,7 @@ const ctx = {
     flush: () => {}
   },
   CacheService: { getScriptCache: () => cache },
+  Session: { getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }), getActiveUser: () => ({ getEmail: () => 'owner@example.com' }) },
   PropertiesService: {
     getScriptProperties: () => ({
       getProperty: (k) => (props.has(k) ? props.get(k) : null),
@@ -156,9 +158,9 @@ const ctx = {
     base64EncodeWebSafe: (bytes) => Buffer.from(bytes.map((b) => b & 255)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
     sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
     formatDate: (d, tz, fmt) => {
-      const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
-        .formatToParts(d).map((x) => [x.type, x.value]));
-      return fmt.replace('yyyy', p.year).replace('MM', p.month).replace('dd', p.day);
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
+      return fmt.replace('yyyy', p.year).replace('MM', p.month).replace('dd', p.day).replace('HH', p.hour).replace('mm', p.minute).replace('ss', p.second);
     }
   }
 };
@@ -170,13 +172,13 @@ const g = (code) => vm.runInContext(code, ctx);
 
 // Як у справжньому Apps Script: кожен виклик Web App — новий запуск, модульні змінні порожні.
 function freshRun() {
-  for (const [k, v] of [['CONFIG_', null], ['BOOK_', null], ['SHEETS_', {}], ['PERF_', null], ['TEST_MODE_', false], ['TEST_JOURNAL_EXTRA_', null]]) {
+  for (const [k, v] of [['CONFIG_', null], ['BOOK_', null], ['SHEETS_', {}], ['PERF_', null], ['TEST_MODE_', false], ['TEST_JOURNAL_EXTRA_', null], ['TEST_NOW_', null]]) {
     if (k in ctx) ctx[k] = v;
   }
 }
 export const post = (obj) => { freshRun(); return JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(obj) } }).getContent()); };
 export const postRaw = (body) => { freshRun(); return ctx.doPost({ postData: { contents: body } }).getContent(); };
-export { ctx, g, project, dec, nov, props, cache, journalWrites };
+export { ctx, g, project, dec, nov, props, cache, journalWrites, journals, Spreadsheet, Sheet, HEAD };
 
 Sheet.prototype._lr = Sheet.prototype.getLastRow; Sheet.prototype._lc = Sheet.prototype.getLastColumn;
 counted(Range, 'Range', ['getValues', 'getDisplayValues', 'setValues', 'setValue', 'setNumberFormat', 'setNumberFormats']);

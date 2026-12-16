@@ -10,7 +10,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { g, post, postRaw, dec } from './gas-mock.mjs';
+import { g, post, postRaw, dec, journals, Spreadsheet, Sheet, HEAD } from './gas-mock.mjs';
 
 const PORT = Number(process.env.PORT || 8787);
 const webRoot = process.env.WEB_DIR ? path.resolve(process.env.WEB_DIR) : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
@@ -22,6 +22,10 @@ g(`setSetting_('journal_current_url', 'https://docs.google.com/spreadsheets/d/DE
    setSetting_('journal_previous_url', 'https://docs.google.com/spreadsheets/d/NOV/edit');
    setSetting_('journal_previous_month', '2026-11');`);
 dec.sheets[1].data.push(['Д38', 'Оля', 'фенікс', '12.12.2026', 'табличка з кишенею', 'табличка А4 з кишенею для листівок, 2 шт', 'Прийнято в роботу', '18.12', '', '', '', '', '']);
+// Журнал січня для «Новий журнал» (посилання: https://docs.google.com/spreadsheets/d/JAN/edit)
+journals['https://docs.google.com/spreadsheets/d/JAN/edit'] = new Spreadsheet('JAN', [new Sheet('Поточка', [HEAD,
+  ['Д1', 'Оля', 'січневий клієнт', '02.01.2027', 'банер', '', 'Прийнято в роботу', '20.01', '', '', '', '', ''],
+  ['Д2', 'Іра', 'ще один', '03.01.2027', 'стенд', '', 'Прийнято в роботу', '22.01', '', '', '', '', '']])], 'журнал СІЧЕНЬ 2027');
 const PASS = 'dev-pass-123';
 g(`addUser('ivan', '${PASS}', 'Іван', 'worker'); addUser('olena', '${PASS}', 'Олена', 'worker'); addUser('admin', '${PASS}', 'Адмін', 'admin');`);
 g(`(function () {
@@ -96,6 +100,13 @@ http.createServer((req, res) => {
   if (url.pathname === '/__dev/offline') {
     offline = url.searchParams.get('on') === '1';
     res.writeHead(200); res.end(String(offline));
+    return;
+  }
+  // Місяць поточного журналу (щоб побачити стрічку «Додайте журнал»): /__dev/journal-month?m=2026-11
+  if (url.pathname === '/__dev/journal-month') {
+    const m = String(url.searchParams.get('m') || '');
+    if (/^\d{4}-\d{2}$/.test(m)) g(`setSetting_('journal_current_month', '${m}')`);
+    res.writeHead(200); res.end(m);
     return;
   }
   // Затримка відповіді сервера: /__dev/delay?ms=3000. Журнал викликів: /__dev/calls (і ?reset=1).

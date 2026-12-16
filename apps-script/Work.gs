@@ -15,6 +15,8 @@
 var TEST_MODE_ = false; // у тестах видно лише ключі TEST/…, у роботі — навпаки
 var ACTION_TTL_SECONDS = 600;
 
+var TEST_NOW_ = null; // tests: pretend «now» for the journal reminder
+
 function visibleKey_(key) {
   var isTest = String(key).indexOf('TEST/') === 0;
   return TEST_MODE_ ? isTest : !isTest;
@@ -154,6 +156,7 @@ function buildBoard_(db, session, journal) {
     longStageWarnHours: warnHours,
     currentMonth: journal ? journal.currentMonth : getSetting_('journal_current_month'),
     journalError: journal ? journal.error : null,
+    journalReminder: journalReminder_(TEST_NOW_ ? new Date(TEST_NOW_) : null),
     serverTime: now
   };
 }
