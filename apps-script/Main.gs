@@ -1,0 +1,97 @@
+/**
+ * Main.gs — вхід Web App: doPost, маршрутизація за action, перевірка ролей, обгортка помилок.
+ *
+ * Запит:  POST, Content-Type: text/plain;charset=utf-8, тіло — JSON {action, token, ...}.
+ * Відповідь: {ok:true, data} або {ok:false, error:"<код>", message:"<текст>"}.
+ */
+
+var API_VERSION = '1';
+
+var ROLES = ['worker', 'manager', 'admin'];
+
+function actions_() {
+  var ALL = ['worker', 'manager', 'admin'];
+  var WORK = ['worker', 'admin'];
+  return {
+    login: { fn: null, roles: [] },
+    logout: { fn: apiLogout_, roles: ALL },
+    me: { fn: apiMe_, roles: ALL },
+    getBoard: { fn: apiGetBoard_, roles: WORK },
+    getOrder: { fn: apiGetOrder_, roles: ALL },
+    start: { fn: apiStart_, roles: WORK },
+    nextStage: { fn: apiNextStage_, roles: WORK },
+    updateStage: { fn: apiUpdateStage_, roles: WORK },
+    pause: { fn: apiPause_, roles: WORK },
+    resume: { fn: apiResume_, roles: WORK },
+    finish: { fn: apiFinish_, roles: WORK }
+    // getStats (ролі manager, admin) — етап 3.
+  };
+}
+
+function doPost(e) {
+  var req;
+  try {
+    req = JSON.parse((e && e.postData && e.postData.contents) || '');
+  } catch (err) {
+    return json_({ ok: false, error: 'validation', message: 'Некоректний запит: очікується JSON.' });
+  }
+  return json_(handle_(req));
+}
+
+/** GET — лише перевірка, що сервіс живий. Даних не повертає. */
+function doGet() {
+  return json_({ ok: true, data: { service: 'postobrobka', api: API_VERSION, serverTime: nowIso_() } });
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function handle_(req) {
+  try {
+    if (!req || typeof req !== 'object') fail_('validation', 'Некоректний запит.');
+    var action = String(req.action || '');
+    if (action === 'login') return { ok: true, data: login_(req) };
+    var def = actions_()[action];
+    if (!def) fail_('validation', 'Невідома дія: ' + action);
+    var session = requireSession_(req.token);
+    return dispatch_(action, req, session);
+  } catch (err) {
+    return errorResponse_(err);
+  }
+}
+
+/** Виконує дію для вже перевіреної сесії. Окремо — щоб тести могли викликати без токена. */
+function dispatch_(action, req, session) {
+  try {
+    var def = actions_()[action];
+    if (!def || !def.fn) fail_('validation', 'Невідома дія: ' + action);
+    if (def.roles.indexOf(session.role) < 0) fail_('forbidden', 'Немає доступу до цієї дії.');
+    return { ok: true, data: def.fn(req, session) };
+  } catch (err) {
+    return errorResponse_(err);
+  }
+}
+
+function errorResponse_(err) {
+  if (err && err.appCode) {
+    var r = { ok: false, error: err.appCode, message: err.message };
+    if (err.extra) Object.keys(err.extra).forEach(function (k) { r[k] = err.extra[k]; });
+    return r;
+  }
+  console.error(err && err.stack ? err.stack : err);
+  return { ok: false, error: 'server', message: 'Внутрішня помилка сервера. Спробуйте ще раз.' };
+}
+
+// ---------- Меню в таблиці ----------
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Постобробка')
+    .addItem('Новий місяць…', 'rotateJournalDialog')
+    .addItem('Додати / змінити користувача…', 'addUserDialog')
+    .addItem('Перерахувати замовлення…', 'recalcOrderDialog')
+    .addSeparator()
+    .addItem('Перевірити журнали', 'testJournal')
+    .addItem('Налаштувати аркуші (setup)', 'setup')
+    .addToUi();
+}

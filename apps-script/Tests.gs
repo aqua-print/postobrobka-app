@@ -1,0 +1,309 @@
+/**
+ * Tests.gs — перевірки, які запускаються з редактора Apps Script (Виконати → обрати функцію).
+ *
+ *  testPure()      — логіка без таблиць (заголовки, номери, дати, розрахунок часу).
+ *  testJournal()   — ЛИШЕ ЧИТАЄ обидва журнали: вкладка «Поточка», заголовки, доступні замовлення.
+ *  testAuth()      — вхід, помилки, блокування, ролі. Створює і видаляє тимчасових користувачів test_*.
+ *  testScenario()  — повний сценарій роботи на тестових замовленнях TEST/… (журнал не читається),
+ *                    після тесту рядки TEST/… видаляються.
+ *  runAllTests()   — усе разом.
+ *
+ * Результат — у «Журналі виконання». Помилка тесту = виняток із поясненням.
+ */
+
+var TEST_SLEEP_MS = 2000;
+
+function assert_(cond, msg) {
+  if (!cond) throw new Error('ТЕСТ НЕ ПРОЙДЕНО: ' + msg);
+}
+
+function assertEq_(actual, expected, msg) {
+  if (actual !== expected) throw new Error('ТЕСТ НЕ ПРОЙДЕНО: ' + msg + ' — очікувалось ' + JSON.stringify(expected) + ', отримано ' + JSON.stringify(actual));
+}
+
+function runAllTests() {
+  testPure();
+  testJournal();
+  testAuth();
+  testScenario();
+  Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
+}
+
+function testPure() {
+  assertEq_(normNumber_(' д 17 '), 'Д17', 'номер з пробілом і малою д');
+  assertEq_(normNumber_('D31'), 'Д31', 'латинська D');
+  assertEq_(normNumber_(''), '', 'порожній номер');
+  assertEq_(normText_('  Точна  дата закриття об’єкта виробництвом '), "точна дата закриття об'єкта виробництвом", 'нормалізація заголовка');
+
+  var cols = findColumns_(['', 'Менеджер', 'Замовник', 'Прийнято в роботу', 'Назва виробу', 'Опис робіт', 'Статус',
+    "Точна дата закриття об'єкта виробництвом", 'Примітки', 'Факт. час'], 'тест');
+  assertEq_(cols.number, 0, 'номер — перший стовпець');
+  assertEq_(cols.client, 2, 'Замовник');
+  assertEq_(cols.status, 6, 'Статус');
+  assertEq_(cols.deadline, 7, 'Дата здачі');
+  var shuffled = findColumns_(['', 'Статус', ' ЗАМОВНИК '], 'тест');
+  assertEq_(shuffled.client, 2, 'Замовник в іншому місці і регістрі');
+  var err = null;
+  try { findColumns_(['', 'Менеджер', 'Статус'], 'тест'); } catch (e) { err = e; }
+  assert_(err && err.appCode === 'journal' && err.message.indexOf('Замовник') >= 0, 'помилка без стовпця «Замовник»');
+
+  assertEq_(parseDeadline_('15.12', '2026-12'), '2026-12-15', 'дата без року');
+  assertEq_(parseDeadline_('05.01', '2026-12'), '2027-01-05', 'січень у грудневому журналі');
+  assertEq_(parseDeadline_('15.12.2026', '2026-12'), '2026-12-15', 'повна дата');
+  assertEq_(parseDeadline_('15/12/26', '2026-12'), '2026-12-15', 'дата з /');
+  assertEq_(parseDeadline_('терміново', '2026-12'), '', 'не дата');
+
+  var st = { stage_id: 's1', started_at: '2026-12-15T09:00:00Z' };
+  var ps = [{ stage_id: 's1', started_at: '2026-12-15T09:10:00Z', ended_at: '2026-12-15T09:40:00Z' },
+    { stage_id: 's2', started_at: '2026-12-15T09:10:00Z', ended_at: '2026-12-15T09:20:00Z' }];
+  assertEq_(stageWorkSec_(st, ps, '2026-12-15T10:00:00Z'), 30 * 60, 'етап 60 хв мінус пауза 30 хв');
+  assertEq_(stageWorkSec_(st, [{ stage_id: 's1', started_at: '2026-12-15T09:50:00Z', ended_at: '' }], '2026-12-15T10:00:00Z'), 50 * 60, 'відкрита пауза');
+  assertEq_(secBetween_('2026-12-15T09:00:00Z', '2026-12-15T09:00:42Z'), 42, 'secBetween_');
+  assertEq_(hashHex_('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'SHA-256');
+  Logger.log('testPure: OK');
+}
+
+/** Лише читання журналів. Перевіряє, що в обох є вкладка з тими самими заголовками A–I. */
+function testJournal() {
+  SETTINGS_ = null;
+  var sources = journalSources_();
+  var res = sources.map(function (src) {
+    var j = readJournalSheet_(src.url, src.month, src.label);
+    var missing = JOURNAL_FIELDS.filter(function (f) { return j.cols[f.key] < 0; }).map(function (f) { return f.names[0]; });
+    assert_(!missing.length, 'журнал ' + src.label + ': не знайдено стовпці ' + missing.join(', '));
+    var active = j.rows.filter(function (r) { return r.status === 'active'; }).map(function (r) { return r.number; });
+    var done = j.rows.filter(function (r) { return r.status === 'done'; }).length;
+    Logger.log('Журнал ' + src.label + ': заголовки A–I = ' + JSON.stringify(j.headers.slice(0, 9)));
+    Logger.log('  «Прийнято в роботу»: ' + (active.join(', ') || 'немає') + '; «Виконано»: ' + done);
+    return { src: src, headers: j.headers.slice(0, 9).map(normText_) };
+  });
+  if (res.length < 2) {
+    Logger.log('journal_previous_url порожній — попередній журнал не перевірено.');
+  } else {
+    assertEq_(JSON.stringify(res[1].headers), JSON.stringify(res[0].headers), 'заголовки A–I у журналах ' + res[0].src.month + ' і ' + res[1].src.month + ' однакові');
+    Logger.log('Заголовки A–I в обох журналах однакові.');
+  }
+  Logger.log('testJournal: OK (журнали лише прочитано)');
+}
+
+function testAuth() {
+  var pw = 'Tst-' + Utilities.getUuid();
+  var users = ['test_worker', 'test_manager'];
+  try {
+    addUser('test_worker', pw, 'Тест Працівник', 'worker');
+    addUser('test_manager', pw, 'Тест Керівник', 'manager');
+
+    var r = handle_({ action: 'getBoard' });
+    assertEq_(r.error, 'auth', 'без токена');
+    r = handle_({ action: 'getBoard', token: 'nonsense' });
+    assertEq_(r.error, 'auth', 'вигаданий токен');
+    r = handle_({ action: 'login', login: 'test_worker', password: pw + 'x' });
+    assertEq_(r.error, 'bad_login', 'невірний пароль');
+    assertEq_(r.message, BAD_LOGIN_MSG, 'текст помилки входу');
+    r = handle_({ action: 'login', login: 'nobody_' + Date.now(), password: pw });
+    assertEq_(r.message, BAD_LOGIN_MSG, 'невідомий логін — той самий текст');
+
+    r = handle_({ action: 'login', login: ' TEST_Worker ', password: pw });
+    assert_(r.ok && r.data.token && r.data.role === 'worker' && r.data.name === 'Тест Працівник', 'вхід працівника');
+    var wt = r.data.token;
+    assert_(/^[A-Za-z0-9_-]{40,}$/.test(wt), 'токен base64url');
+    assert_(handle_({ action: 'me', token: wt }).ok, 'me з токеном');
+
+    var props = PropertiesService.getScriptProperties().getProperties();
+    assert_(!Object.keys(props).some(function (k) { return k.indexOf(wt) >= 0 || props[k].indexOf(wt) >= 0; }), 'токен не зберігається у відкритому вигляді');
+
+    r = handle_({ action: 'login', login: 'test_manager', password: pw });
+    var mt = r.data.token;
+    assertEq_(handle_({ action: 'getBoard', token: mt }).error, 'forbidden', 'керівник не має доступу до дій застосунку');
+    assertEq_(handle_({ action: 'start', token: mt, order_key: 'x' }).error, 'forbidden', 'керівник не може почати');
+    assert_(handle_({ action: 'me', token: mt }).ok, 'керівник: me');
+
+    assert_(handle_({ action: 'logout', token: wt }).ok, 'вихід');
+    assertEq_(handle_({ action: 'me', token: wt }).error, 'auth', 'після виходу токен недійсний');
+
+    for (var i = 0; i < MAX_FAILS; i++) handle_({ action: 'login', login: 'test_worker', password: 'wrong' });
+    r = handle_({ action: 'login', login: 'test_worker', password: pw });
+    assertEq_(r.error, 'locked', 'після 5 невдалих спроб — блокування навіть з правильним паролем');
+
+    var t = readTable_('Users');
+    var row = t.rows.filter(function (x) { return x.login === 'test_worker'; })[0];
+    assert_(row.password_hash && row.password_hash !== pw && String(row.password_hash).indexOf(pw) < 0, 'у таблиці лише хеш');
+
+    assertEq_(handle_({ action: 'whatever', token: mt }).error, 'validation', 'невідома дія');
+    Logger.log('testAuth: OK');
+  } finally {
+    users.forEach(function (u) { revokeSessions_(u); CacheService.getScriptCache().remove(failKey_(u)); });
+    removeTestUsers_(users);
+  }
+}
+
+function removeTestUsers_(logins) {
+  withLock_(function () {
+    var t = readTable_('Users');
+    t.rows.filter(function (r) { return logins.indexOf(normLogin_(r.login)) >= 0; })
+      .sort(function (a, b) { return b._row - a._row; })
+      .forEach(function (r) { t.sheet.deleteRow(r._row); });
+  });
+}
+
+/** Видаляє рядки TEST/… з Orders, Stages, Pauses. */
+function cleanupTestData() {
+  withLock_(function () {
+    ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
+      var t = readTable_(name);
+      t.rows.filter(function (r) { return String(r.order_key).indexOf('TEST/') === 0; })
+        .sort(function (a, b) { return b._row - a._row; })
+        .forEach(function (r) { t.sheet.deleteRow(r._row); });
+    });
+  });
+}
+
+function testScenario() {
+  var K1 = 'TEST/Д901', K2 = 'TEST/Д902';
+  function jrow(key, client, deadlineIso) {
+    var num = key.split('/')[1];
+    return { key: key, month: 'TEST', number: num, client: client, item: 'тестовий виріб', description: 'тест', manager: 'тест',
+      accepted: '', deadline: '', deadline_iso: deadlineIso, notes: '', status: 'active' };
+  }
+  var A = { login: 'test_a', name: 'Тест А', role: 'worker' };
+  var B = { login: 'test_b', name: 'Тест Б', role: 'worker' };
+  var n = 0;
+  function aid() { return 'test-' + Utilities.getUuid() + '-' + (n++); }
+  function call(action, params, who) { return dispatch_(action, params || {}, who); }
+  function ok(r, what) { assert_(r.ok, what + ': ' + (r.error || '') + ' ' + (r.message || '')); return r.data; }
+  function errIs(r, code, what) { assert_(!r.ok && r.error === code, what + ': очікувалась помилка ' + code + ', отримано ' + JSON.stringify(r)); }
+  function sleep() { Utilities.sleep(TEST_SLEEP_MS); }
+
+  TEST_MODE_ = true;
+  TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST' };
+  TEST_JOURNAL_.orders[K1] = jrow(K1, 'Тест-клієнт 1', '2026-12-20');
+  TEST_JOURNAL_.orders[K2] = jrow(K2, 'Тест-клієнт 2', '2026-12-18');
+  cleanupTestData();
+  try {
+    var b = ok(call('getBoard', {}, A), 'getBoard');
+    assertEq_(b.active, null, 'спочатку нічого не в роботі');
+    assertEq_(b.available.map(function (x) { return x.order_key; }).join(','), K2 + ',' + K1, 'доступні, раніша здача вище');
+    var type1 = b.stageTypes[0], type2 = b.stageTypes[1], reason = b.pauseReasons[0];
+    assert_(type1 && type2 && reason, 'довідники не порожні');
+
+    errIs(call('start', { order_key: K1, stage_type: type1 }, A), 'validation', 'start без client_action_id');
+    errIs(call('start', { order_key: K1, stage_type: OTHER, client_action_id: aid() }, A), 'validation', '«Інше» без тексту');
+    errIs(call('start', { order_key: 'TEST/Д999', stage_type: type1, client_action_id: aid() }, A), 'not_found', 'немає в журналі');
+
+    // 1. A: Почати K1
+    var id1 = aid();
+    b = ok(call('start', { order_key: K1, stage_type: type1, comment: 'перший', client_action_id: id1 }, A), 'start K1');
+    assertEq_(b.active.order_key, K1, 'K1 у роботі');
+    assertEq_(b.active.stage.seq, 1, 'етап 1');
+    assert_(b.available.every(function (x) { return x.order_key !== K1; }), 'K1 зник з доступних');
+    b = ok(call('start', { order_key: K1, stage_type: type1, client_action_id: id1 }, A), 'повтор start з тим самим id');
+    assertEq_(b.active.stages_count, 1, 'повтор не створив нічого');
+    errIs(call('start', { order_key: K1, stage_type: type1, client_action_id: aid() }, A), 'bad_state', 'почати вже почате');
+    sleep();
+
+    // 2. A: Наступний етап (двічі той самий id і застарілий current_stage_id)
+    var stage1 = b.active.stage.stage_id;
+    var id2 = aid();
+    b = ok(call('nextStage', { order_key: K1, stage_type: OTHER, custom_text: 'тест інше', current_stage_id: stage1, client_action_id: id2 }, A), 'nextStage');
+    b = ok(call('nextStage', { order_key: K1, stage_type: OTHER, custom_text: 'тест інше', current_stage_id: stage1, client_action_id: id2 }, A), 'nextStage повтор');
+    assertEq_(b.active.stages_count, 2, 'подвійне натискання — один новий етап');
+    errIs(call('nextStage', { order_key: K1, stage_type: type2, current_stage_id: stage1, client_action_id: aid() }, A), 'bad_state', 'застарілий current_stage_id');
+    assertEq_(b.active.stage.name, 'тест інше', 'назва етапу «Інше»');
+    errIs(call('nextStage', { order_key: K1, stage_type: type2, client_action_id: aid() }, B), 'bad_state', 'B не може змінити етап чужого замовлення');
+    b = ok(call('updateStage', { stage_id: b.active.stage.stage_id, stage_type: type2, comment: 'виправлено' }, A), 'updateStage');
+    assertEq_(b.active.stage.stage_type, type2, 'тип етапу змінено');
+    sleep();
+
+    // 3. A: Пауза K1
+    b = ok(call('pause', { order_key: K1, reason: reason, client_action_id: aid() }, A), 'pause K1');
+    assertEq_(b.active, null, 'після паузи нічого не в роботі');
+    assertEq_(b.paused.length, 1, 'K1 на паузі');
+    assertEq_(b.paused[0].pause.name, reason, 'причина паузи');
+    errIs(call('pause', { order_key: K1, reason: reason, client_action_id: aid() }, A), 'bad_state', 'пауза на паузі');
+    errIs(call('nextStage', { order_key: K1, stage_type: type1, client_action_id: aid() }, A), 'bad_state', 'наступний етап на паузі');
+
+    // 4. A: Почати K2, при цьому Продовжити K1 → busy
+    b = ok(call('start', { order_key: K2, stage_type: type1, client_action_id: aid() }, A), 'start K2');
+    assertEq_(b.active.order_key, K2, 'K2 у роботі');
+    var busy = call('resume', { order_key: K1, client_action_id: aid() }, A);
+    errIs(busy, 'busy', 'продовжити K1, поки K2 у роботі');
+    assertEq_(busy.active_order_key, K2, 'busy вказує на K2');
+    sleep();
+
+    // 5. A: Завершити K2
+    b = ok(call('finish', { order_key: K2, client_action_id: aid() }, A), 'finish K2');
+    assertEq_(b.active, null, 'K2 завершено');
+    errIs(call('nextStage', { order_key: K2, stage_type: type1, client_action_id: aid() }, A), 'bad_state', 'етап у завершеному');
+    errIs(call('finish', { order_key: K2, client_action_id: aid() }, A), 'bad_state', 'завершити двічі');
+    assert_(b.available.every(function (x) { return x.order_key !== K2; }), 'завершене не повертається в доступні');
+    sleep();
+
+    // 6. B (інший працівник): Продовжити K1 → етап A закривається в момент паузи, у B новий етап того ж типу
+    b = ok(call('resume', { order_key: K1, client_action_id: aid() }, B), 'resume K1 працівником B');
+    assertEq_(b.active.order_key, K1, 'K1 у роботі в B');
+    assertEq_(b.active.stage.seq, 3, 'для B відкрито етап 3');
+    assertEq_(b.active.stage.stage_type, type2, 'той самий тип етапу');
+    assertEq_(b.active.stage.worker, B.name, 'етап 3 — на B');
+    assertEq_(ok(call('getBoard', {}, A), 'board A').active, null, 'в A нічого не в роботі');
+    sleep();
+
+    // 7. B: Пауза і знову Продовжити тим самим B → етап триває
+    b = ok(call('pause', { order_key: K1, reason: OTHER, custom_reason: 'тест причина', client_action_id: aid() }, B), 'pause B');
+    sleep();
+    b = ok(call('resume', { order_key: K1, client_action_id: aid() }, B), 'resume B');
+    assertEq_(b.active.stage.seq, 3, 'той самий працівник — етап 3 триває');
+    sleep();
+
+    // 8. B: Завершити K1
+    b = ok(call('finish', { order_key: K1, client_action_id: aid() }, B), 'finish K1');
+    assertEq_(b.active, null, 'K1 завершено');
+    assertEq_(b.paused.length, 0, 'на паузі порожньо');
+
+    // Перевірка часу
+    [K1, K2].forEach(function (k) {
+      var g = ok(call('getOrder', { order_key: k }, A), 'getOrder ' + k);
+      var o = g.order;
+      assertEq_(o.state, 'done', k + ' done');
+      var total = secBetween_(o.started_at, o.finished_at);
+      var sumStages = o.stages.reduce(function (s, x) { return s + x.work_sec; }, 0);
+      var sumPauses = g.pauses.reduce(function (s, x) { return s + x.duration_sec; }, 0);
+      assertEq_(o.work_sec, sumStages, k + ': work_sec = сума етапів');
+      assertEq_(o.wait_sec, sumPauses, k + ': wait_sec = сума пауз');
+      assertEq_(o.work_sec + o.wait_sec, total, k + ': робота + очікування = від початку до завершення');
+      assert_(o.stages.every(function (s) { return !s.open && s.ended_at; }), k + ': усі етапи закриті');
+      Logger.log(k + ': етапів ' + o.stages_count + ', робота ' + o.work_sec + ' с, очікування ' + o.wait_sec + ' с, разом ' + total + ' с');
+    });
+    var g1 = ok(call('getOrder', { order_key: K1 }, A), 'getOrder K1');
+    assertEq_(g1.order.stages_count, 3, 'K1: 3 етапи');
+    assertEq_(g1.pauses.length, 2, 'K1: 2 паузи');
+    assertEq_(g1.pauses[0].worker, A.name, 'першу паузу поставив A');
+    assertEq_(g1.pauses[0].resumed_by, B.name, 'першу паузу зняв B');
+    assertEq_(g1.pauses[1].resumed_by, B.name, 'другу паузу зняв B');
+    assertEq_(g1.order.stages[1].ended_at, g1.pauses[0].started_at, 'етап 2 (A) закрито в момент паузи');
+    assertEq_(g1.order.stages[2].started_at, g1.pauses[0].ended_at, 'етап 3 (B) почато в момент «Продовжити»');
+    assertEq_(g1.order.stages[0].comment, 'перший', 'коментар етапу 1');
+    assertEq_(g1.order.worker, A.name, 'Orders.worker — хто почав');
+    assertEq_(g1.events.map(function (e) { return e.kind; }).join(','), 'stage,stage,pause,stage,pause', 'хронологія');
+
+    var before = JSON.stringify(g1.order);
+    recalcOrder(K1);
+    assertEq_(JSON.stringify(ok(call('getOrder', { order_key: K1 }, A), 'getOrder').order), before, 'recalcOrder нічого не змінює на правильних даних');
+
+    // Завершення з паузи: етап закривається в момент паузи
+    TEST_JOURNAL_.orders['TEST/Д903'] = jrow('TEST/Д903', 'Тест-клієнт 3', '');
+    ok(call('start', { order_key: 'TEST/Д903', stage_type: type1, client_action_id: aid() }, A), 'start Д903');
+    sleep();
+    ok(call('pause', { order_key: 'TEST/Д903', reason: reason, client_action_id: aid() }, A), 'pause Д903');
+    sleep();
+    ok(call('finish', { order_key: 'TEST/Д903', client_action_id: aid() }, B), 'B завершує Д903 з паузи');
+    var g3 = ok(call('getOrder', { order_key: 'TEST/Д903' }, A), 'getOrder Д903').order;
+    assertEq_(g3.stages[0].ended_at, ok(call('getOrder', { order_key: 'TEST/Д903' }, A), '').pauses[0].started_at, 'етап закрито в момент паузи');
+    assert_(g3.wait_sec >= 1, 'пауза до завершення — очікування');
+
+    Logger.log('testScenario: OK');
+  } finally {
+    cleanupTestData();
+    TEST_MODE_ = false;
+    TEST_JOURNAL_ = null;
+  }
+}
