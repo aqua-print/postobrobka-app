@@ -108,3 +108,26 @@
 - Застосунок у браузері (Edge/Chrome без вікна, ширина 390 px): `node tools/e2e.mjs`.
 - У редакторі Apps Script: `runAllTests` або окремо `testJournal` (лише читає журнали).
 - Розгорнутий Web App: `API_URL='…/exec' PB_LOGIN=<логін> bash scripts/smoke.sh` — пароль спитає сам.
+
+## Стан на 16.12
+
+**Зроблено і перевірено** (у `main`, Web App оновлено на версію @5, та сама адреса):
+- Етап 1 — бекенд Apps Script; етап 2 — застосунок працівника (`web/`).
+- Швидкість: один виклик на відкриття, пам'ять екрана, миттєва реакція на кнопки, пакетне читання і запис,
+  заміри в аркуші Perf і «Звіт швидкості».
+- Іконки 512 px, maskable для Android, логотип на екрані входу (400 px; оригінали — `web/logo/original/`).
+- Журнал нового місяця з застосунку (меню «⋯» → «Новий журнал») і жовта стрічка-нагадування.
+- `getStats` для дашборда (сервер готовий і розгорнутий; вхід керівника з `with_stats` повертає статистику одразу).
+- Перевірки: `node tools/gas-local-test.mjs`, `node tools/e2e.mjs` — усе проходить.
+
+**На чому зупинились:** сайт дашборда (етап 3). У репозиторії `aqua-print/postobrobka-dashboard`
+недороблене лежить у гілці `wip/dashboard` (не в `main`): `web/index.html`, копії `theme.css`, `api.js`, іконок і логотипів.
+Ще немає `dashboard.js`, `dashboard.css`, `config.js` і перевірок.
+
+**Що робити далі, першим кроком:**
+1. У таблиці «Постобробка — облік»: «Постобробка → Налаштувати аркуші (setup)» (додасть аркуш Perf і рядки
+   `journal_changed_by` / `journal_changed_at` у Settings), потім `runAllTests` (нові тести `testStats`, `testNewJournal`).
+2. Продовжити дашборд у гілці `wip/dashboard`: `dashboard.css` і `dashboard.js` за макетом `design/dashboard-light-dark.png`.
+   Потім: показ дашборда в `tools/dev-server.mjs` (з тестовими завершеними замовленнями) і браузерні перевірки.
+   Після перевірки — злити в `main`.
+3. Етап 4 — GitHub Pages для обох сайтів (`.github/workflows/pages.yml`) і README для розгортання.
