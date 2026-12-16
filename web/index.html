@@ -6,8 +6,9 @@
   <meta name="theme-color" content="#F2F4F6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#14181C" media="(prefers-color-scheme: dark)">
   <title>Постобробка</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
-  <link rel="icon" type="image/png" sizes="64x64" href="icons/zamovlennya.png">
+  <link rel="icon" href="icons/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="icons/icon-16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="apple-mobile-web-app-title" content="Постобробка">
@@ -31,6 +32,9 @@
 <body>
   <!-- Вхід -->
   <section id="login-view" class="login" hidden>
+    <!-- Логотип лише на екрані входу; видно один — за темою (loading=lazy: прихований не завантажується). -->
+    <img class="login__logo logo--on-light" src="logo/aqua-print_black.png" alt="Aqua Print" width="200" height="38" loading="lazy">
+    <img class="login__logo logo--on-dark" src="logo/aqua-print_white.png" alt="Aqua Print" width="200" height="38" loading="lazy">
     <form id="login-form" class="login__card" novalidate>
       <h1 class="login__title">Постобробка</h1>
       <p class="login__sub">Увійдіть, щоб почати роботу</p>

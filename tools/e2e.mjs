@@ -298,6 +298,19 @@ await step('Вийти → форма входу, токен прибрано', 
   assert(!(await ev(`localStorage.getItem('postobrobka_board')`)), 'пам\'ять екрана витерто');
 });
 
+await step('Логотип: на вході — чорний у світлій темі, білий у темній; на головному екрані немає', async () => {
+  const shown = () => ev(`[].filter.call(document.querySelectorAll('.login__logo'), function(i){return i.offsetWidth>0}).map(function(i){return i.getAttribute('src')+':'+i.offsetWidth+':'+(i.complete&&i.naturalWidth>0)}).join(',')`);
+  await ev(`document.documentElement.setAttribute('data-theme','light'); true`);
+  await waitFor(`[].some.call(document.querySelectorAll('.login__logo'), function(i){return i.offsetWidth>0 && i.complete && i.naturalWidth>0})`, 'логотип завантажився');
+  assert((await shown()) === 'logo/aqua-print_black.png:200:true', 'світла: ' + await shown());
+  await ev(`document.documentElement.setAttribute('data-theme','dark'); true`);
+  await waitFor(`[].some.call(document.querySelectorAll('.login__logo'), function(i){return i.offsetWidth>0 && i.complete && i.naturalWidth>0})`, 'білий логотип завантажився');
+  assert((await shown()) === 'logo/aqua-print_white.png:200:true', 'темна: ' + await shown());
+  await ev(`document.documentElement.removeAttribute('data-theme'); localStorage.removeItem('postobrobka_theme'); true`);
+  assert(!(await ev(`!!document.querySelector('#app-view img')`)), 'на головному екрані логотипа немає');
+  assert((await ev(`fetch('manifest.webmanifest').then(function(r){return r.json()}).then(function(m){return m.icons.filter(function(i){return i.purpose==='maskable'}).length})`)) === 1, 'maskable у manifest');
+});
+
 await step('Без помилок JavaScript у консолі', async () => {
   const real = errors.filter((e) => !/Failed to load resource|ERR_EMPTY_RESPONSE|ERR_CONNECTION|fonts\.g/.test(e));
   assert(!real.length, real.join('\n   '));

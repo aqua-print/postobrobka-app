@@ -49,7 +49,16 @@
 .input::placeholder { color: var(--muted); }
 
 /* ---------- Вхід ---------- */
-.login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.login { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 24px 16px; }
+.login__logo { width: 200px; height: auto; }
+/* Світла тема — чорний логотип, темна — білий (і за вибором у застосунку, і за системною темою). */
+.logo--on-dark { display: none; }
+:root[data-theme="dark"] .logo--on-light { display: none; }
+:root[data-theme="dark"] .logo--on-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .logo--on-light { display: none; }
+  :root:not([data-theme="light"]) .logo--on-dark { display: block; }
+}
 .login__card {
   width: 100%; max-width: 380px; padding: 28px 24px;
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-card);

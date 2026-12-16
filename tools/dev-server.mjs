@@ -88,7 +88,7 @@ window.DASHBOARD_URL = '#dashboard';
 let offline = false;
 let delayMs = Number(process.env.API_DELAY_MS || 600); // як Apps Script: відповідь не миттєва
 const apiLog = []; // дії, що прийшли на /api (для перевірки «один виклик»)
-const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
