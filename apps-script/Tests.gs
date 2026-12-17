@@ -34,6 +34,7 @@ function runAllTests() {
   testStats();
   testNewJournal();
   testConflicts();
+  testAdmin();
   Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
 }
 
@@ -41,10 +42,12 @@ function runAllTests() {
 
 var TEST_USER_PREFIX = 'test_';
 var TEST_KEY_PREFIX = 'TEST/';
-var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses'];
+var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses', 'StageTypes', 'PauseReasons', 'AuditLog'];
+var TEST_ITEM_PREFIX = 'TEST ';
 
 function isTestRow_(sheetName, obj) {
-  if (sheetName === 'Users') return normLogin_(obj.login).indexOf(TEST_USER_PREFIX) === 0;
+  if (sheetName === 'Users' || sheetName === 'AuditLog') return normLogin_(obj.login).indexOf(TEST_USER_PREFIX) === 0;
+  if (sheetName === 'StageTypes' || sheetName === 'PauseReasons') return String(obj.name || '').indexOf(TEST_ITEM_PREFIX) === 0;
   return String(obj.order_key || '').indexOf(TEST_KEY_PREFIX) === 0;
 }
 
@@ -72,7 +75,7 @@ function assertRealRowsUntouched_(before, testName) {
       if (a[i] !== b[i]) throw new Error('ТЕСТ ' + testName + ' ЗМІНИВ СПРАВЖНІ ДАНІ: аркуш ' + name + ', рядок даних №' + (i + 1) + '.');
     }
   });
-  Logger.log(testName + ': справжні рядки Users, Orders, Stages, Pauses не змінено.');
+  Logger.log(testName + ': справжні рядки ' + GUARDED_SHEETS.join(', ') + ' не змінено.');
 }
 
 /** Запускає тест і перевіряє, що нетестові рядки лишились як були. */
@@ -684,5 +687,213 @@ function testConflictsBody_() {
     TEST_MODE_ = false;
     TEST_JOURNAL_ = null;
     cleanupTestData();
+  }
+}
+
+
+/**
+ * Admin tab: access by role and can_admin, people rules (self, last admin, disabled login, temporary password),
+ * list rename with history, «Інше» → list item, time fixes with recalculation, overlaps and AuditLog.
+ * Works only with test_ people, «TEST …» list items and TEST/ orders.
+ */
+function testAdmin() {
+  guarded_('testAdmin', testAdminBody_);
+}
+
+function testAdminBody_() {
+  var ADM = { login: 'test_adm', name: 'Тест Адмін', role: 'admin' };
+  var MGR = { login: 'test_mgr', name: 'Тест Менеджер', role: 'manager' };
+  var MGA = { login: 'test_mga', name: 'Тест Менеджер з доступом', role: 'manager' };
+  var WRK = { login: 'test_wrk', name: 'Тест Працівник', role: 'worker' };
+  var n = 0;
+  function aid() { return 'test-' + Utilities.getUuid() + '-' + (n++); }
+  function call(action, params, who) { return dispatch_(action, params || {}, who); }
+  function ok(r, what) { assert_(r.ok, what + ': ' + (r.error || '') + ' ' + (r.message || '')); return r.data; }
+  function errIs(r, code, what, text) {
+    assert_(!r.ok && r.error === code && (!text || r.message.indexOf(text) >= 0), what + ': очікувалась ' + code + (text ? ' «' + text + '»' : '') + ', отримано ' + JSON.stringify(r).slice(0, 300));
+  }
+  function sleep() { Utilities.sleep(TEST_SLEEP_MS); }
+  function iso(ms) { return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z'); }
+  function auditLast(action) {
+    return readTable_('AuditLog').rows.filter(function (r) { return r.login === ADM.login && r.action === action; }).pop() || null;
+  }
+  function cleanup() {
+    cleanupTestData();
+    deleteTestRows_('Users', function () { return true; });
+    deleteTestRows_('StageTypes', function () { return true; });
+    deleteTestRows_('PauseReasons', function () { return true; });
+    deleteTestRows_('AuditLog', function () { return true; });
+    clearConfig_();
+  }
+
+  TEST_MODE_ = true;
+  TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST' };
+  function jrow(num) {
+    var key = 'TEST/' + num;
+    TEST_JOURNAL_.orders[key] = { key: key, month: 'TEST', number: num, client: 'Тест-адмінка', item: 'тест', description: '', manager: '',
+      accepted: '', deadline: '', deadline_iso: '', notes: '', status: 'active' };
+    return key;
+  }
+  cleanup();
+  try {
+    addUser(ADM.login, 'Test-pass-123', ADM.name, 'admin');
+    addUser(MGR.login, 'Test-pass-123', MGR.name, 'manager');
+    addUser(MGA.login, 'Test-pass-123', MGA.name, 'manager');
+    addUser(WRK.login, 'Test-pass-123', WRK.name, 'worker');
+
+    // 1. Access
+    errIs(call('adminPeople', {}, WRK), 'forbidden', 'worker');
+    errIs(call('adminPeople', {}, MGR), 'forbidden', 'manager без can_admin');
+    ok(call('adminPeople', {}, ADM), 'admin');
+    ok(call('adminUserSave', { login: MGA.login, can_admin: true }, ADM), 'admin дає доступ менеджеру');
+    var people = ok(call('adminPeople', {}, MGA), 'manager з can_admin').people;
+    assert_(people.some(function (p) { return p.login === MGA.login && p.can_admin; }), 'can_admin у списку');
+    ['adminLists', 'adminJournals', 'adminSettings', 'adminAudit'].forEach(function (a) {
+      errIs(call(a, {}, MGR), 'forbidden', a + ': manager без can_admin');
+      errIs(call(a, {}, WRK), 'forbidden', a + ': worker');
+      ok(call(a, {}, MGA), a + ': manager з can_admin');
+    });
+    var info = login_({ login: MGA.login, password: 'Test-pass-123', with_board: false });
+    assert_(info.can_admin === true, 'login повертає can_admin');
+    ok(call('adminUserSave', { login: MGA.login, can_admin: false }, ADM), 'забрати доступ');
+    errIs(call('adminPeople', {}, MGA), 'forbidden', 'доступ забрано — одразу, без нового входу');
+
+    // 2. Self and the last admin
+    errIs(call('adminUserSave', { login: ADM.login, active: false }, ADM), 'validation', 'вимкнути себе', 'себе');
+    errIs(call('adminUserSave', { login: ADM.login, role: 'manager' }, ADM), 'validation', 'змінити собі роль', 'себе');
+    addUser('test_adm2', 'Test-pass-123', 'Тест Адмін 2', 'admin');
+    var ADM2 = { login: 'test_adm2', name: 'Тест Адмін 2', role: 'admin' };
+    ok(call('adminUserSave', { login: ADM.login, active: false }, ADM2), 'другий адмін вимикає першого');
+    errIs(call('adminUserSave', { login: ADM2.login, role: 'worker' }, ADM2), 'validation', 'останній адмін сам себе', 'себе');
+    ok(call('adminUserSave', { login: ADM.login, active: true }, ADM2), 'увімкнути назад');
+    ok(call('adminUserSave', { login: ADM2.login, active: false }, ADM), 'вимкнути другого');
+    var MGB = { login: 'test_mgb', name: 'Тест Менеджер Б', role: 'manager' };
+    addUser(MGB.login, 'Test-pass-123', MGB.name, 'manager');
+    ok(call('adminUserSave', { login: MGB.login, can_admin: true }, ADM), 'доступ MGB');
+    errIs(call('adminUserSave', { login: ADM.login, active: false }, MGB), 'validation', 'останнього адміна не вимкнути', 'останній адміністратор');
+    errIs(call('adminUserSave', { login: ADM.login, role: 'manager' }, MGB), 'validation', 'останнього адміна не понизити', 'останній адміністратор');
+
+    // 3. Disabled person: cannot log in, sessions closed
+    var tok = login_({ login: WRK.login, password: 'Test-pass-123', with_board: false }).token;
+    requireSession_(tok);
+    assert_(readTable_('Users').rows.filter(function (r) { return r.login === WRK.login; })[0].last_login, 'last_login записано');
+    ok(call('adminUserSave', { login: WRK.login, active: false }, ADM), 'вимкнути працівника');
+    var lost = false;
+    try { requireSession_(tok); } catch (e) { lost = e.appCode === 'auth'; }
+    assert_(lost, 'сесію вимкненого скасовано');
+    var refused = false;
+    try { login_({ login: WRK.login, password: 'Test-pass-123' }); } catch (e) { refused = e.appCode === 'bad_login'; }
+    assert_(refused, 'вимкнений не входить');
+    assertEq_(auditLast('Вимкнено людину').object, WRK.name + ' · ' + WRK.login, 'AuditLog: вимкнено');
+    ok(call('adminUserSave', { login: WRK.login, active: true }, ADM), 'увімкнути');
+
+    // 4. New person with a temporary password → must change it first
+    errIs(call('adminUserSave', { create: true, login: 'test_new', name: 'Тест Новий', role: 'worker', password: 'short' }, ADM), 'validation', 'короткий пароль');
+    errIs(call('adminUserSave', { create: true, login: 'Test New', name: 'x', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'validation', 'логін з пробілом');
+    ok(call('adminUserSave', { create: true, login: 'test_new', name: 'Тест Новий', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'додати людину');
+    errIs(call('adminUserSave', { create: true, login: 'test_new', name: 'Ще', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'validation', 'логін зайнятий');
+    var li = login_({ login: 'test_new', password: 'Tmp-pass-1234' });
+    assert_(li.must_change === true && !li.board, 'тимчасовий пароль: must_change, без даних');
+    var blocked = handleInner_({ action: 'getBoard', token: li.token });
+    assert_(!blocked.ok && blocked.error === 'must_change', 'до зміни пароля інші дії закриті: ' + JSON.stringify(blocked));
+    var sNew = requireSession_(li.token);
+    errIs(call('changePassword', { password: 'Tmp-pass-1234' }, sNew), 'validation', 'той самий пароль');
+    ok(call('changePassword', { password: 'New-pass-5678' }, sNew), 'змінити пароль');
+    var after = handleInner_({ action: 'me', token: li.token });
+    assert_(after.ok && after.data.must_change === false, 'після зміни сесія звичайна');
+    assert_(!login_({ login: 'test_new', password: 'New-pass-5678', with_board: false }).must_change, 'новий пароль — без must_change');
+    ok(call('adminUserPassword', { login: 'test_new', password: 'Reset-pass-999' }, ADM), 'новий тимчасовий пароль');
+    assert_(login_({ login: 'test_new', password: 'Reset-pass-999', with_board: false }).must_change === true, 'знову must_change');
+
+    // 5. Lists: add, rename with history, disable, «Інше» → item
+    var t1 = TEST_ITEM_PREFIX + 'тип А', t1b = TEST_ITEM_PREFIX + 'тип Б';
+    ok(call('adminListSave', { kind: 'stages', op: 'add', name: t1 }, ADM), 'додати етап');
+    errIs(call('adminListSave', { kind: 'stages', op: 'add', name: t1.toUpperCase() }, ADM), 'validation', 'дубль');
+    var K1 = jrow('Д961');
+    ok(call('start', { order_key: K1, stage_type: t1, client_action_id: aid() }, WRK), 'етап нового типу');
+    sleep();
+    ok(call('nextStage', { order_key: K1, stage_type: OTHER, custom_text: TEST_ITEM_PREFIX + 'шліфування', client_action_id: aid() }, WRK), 'етап «Інше»');
+    var lists = ok(call('adminListSave', { kind: 'stages', op: 'rename', name: t1, newName: t1b }, ADM), 'перейменувати');
+    var item = lists.stages.filter(function (x) { return x.name === t1b; })[0];
+    assert_(item && item.uses === 1, 'лічильник використань після перейменування: ' + JSON.stringify(item));
+    var hist = readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; });
+    assertEq_(hist[0].stage_type, t1b, 'історія: Stages.stage_type оновлено');
+    assert_(!hist.some(function (r) { return r.stage_type === t1; }), 'старої назви в історії немає');
+    assertEq_(auditLast('Перейменовано етап').after, '«' + t1b + '», в історії: 1', 'AuditLog: перейменування');
+    ok(call('adminListSave', { kind: 'stages', op: 'toggle', name: t1b, active: false }, ADM), 'вимкнути');
+    assert_(ok(call('getBoard', {}, WRK), 'board').stageTypes.indexOf(t1b) < 0, 'вимкнене зникло з вибору');
+    assertEq_(readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; })[0].stage_type, t1b, 'історія лишилась');
+    var custom = ok(call('adminLists', {}, ADM), 'lists').custom;
+    assert_(custom.some(function (c) { return c.kind === 'stages' && c.text === TEST_ITEM_PREFIX + 'шліфування' && c.count === 1; }), '«Інше» в списку вписаних');
+    lists = ok(call('adminPromote', { kind: 'stages', text: TEST_ITEM_PREFIX + 'шліфування' }, ADM), '+ До етапів');
+    assert_(lists.stages.some(function (x) { return x.name === TEST_ITEM_PREFIX + 'шліфування' && x.uses === 1; }), 'новий пункт з історією');
+    var moved = readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; })[1];
+    assert_(moved.stage_type === TEST_ITEM_PREFIX + 'шліфування' && !moved.custom_text, 'запис перенесено з «Інше»');
+
+    // 6. Fix time: overlaps refused, valid fix recalculates and is logged
+    ok(call('finish', { order_key: K1, expected: { state: 'in_progress' }, client_action_id: aid() }, WRK), 'завершити K1');
+    var v = ok(call('adminOrder', { order_key: K1 }, ADM), 'adminOrder');
+    var s1 = v.stages[0], s2 = v.stages[1];
+    function fix(p, who) { return call('adminFixTime', Object.assign({ order_key: K1, reason: 'тест виправлення' }, p), who || ADM); }
+    errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: iso(Date.parse(s2.started_at) + 1000) }), 'validation', 'накладання на наступний етап', 'Накладається на етап 2');
+    errIs(fix({ kind: 'stage', id: s2.id, started_at: iso(Date.parse(s1.started_at) - 1000), ended_at: s2.ended_at }), 'validation', 'накладання на попередній етап', 'Накладається на етап 1');
+    errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.ended_at, ended_at: s1.started_at }), 'validation', 'кінець раніше за початок', 'Кінець має бути пізніше');
+    errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: iso(Date.now() + 3600000) }), 'validation', 'майбутнє', 'майбутньому');
+    errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: s1.ended_at, reason: '' }), 'validation', 'без причини', 'причину');
+    errIs(fix({ kind: 'stage', id: s1.id, started_at: iso(Date.parse(s1.started_at) - 3600000), ended_at: s1.ended_at }, WRK), 'forbidden', 'worker не виправляє');
+    var earlier = iso(Date.parse(s1.started_at) - 3600000);
+    var fixed = ok(fix({ kind: 'stage', id: s1.id, started_at: earlier, ended_at: s1.ended_at }), 'виправити початок етапу 1 на годину раніше');
+    assertEq_(fixed.stages[0].started_at, earlier, 'новий початок');
+    assertEq_(fixed.order.started_at, earlier, 'Orders.started_at услід за першим етапом');
+    assertEq_(fixed.order.work_sec, v.order.work_sec + 3600, 'робота +1 год (recalc)');
+    var a = auditLast('Виправлено час');
+    assert_(a && a.reason === 'тест виправлення' && a.object.indexOf('етап 1') >= 0 && a.before !== a.after, 'AuditLog: виправлення з причиною: ' + JSON.stringify(a));
+
+    // Pauses: overlap refused
+    var K2 = jrow('Д962');
+    var reason = ok(call('getBoard', {}, WRK), '').pauseReasons[0];
+    ok(call('start', { order_key: K2, stage_type: lists.stages.filter(function (x) { return x.active; })[0].name, client_action_id: aid() }, WRK), 'start K2');
+    sleep();
+    ok(call('pause', { order_key: K2, reason: reason, client_action_id: aid() }, WRK), 'pause 1'); sleep();
+    ok(call('resume', { order_key: K2, client_action_id: aid() }, WRK), 'resume'); sleep();
+    ok(call('pause', { order_key: K2, reason: reason, client_action_id: aid() }, WRK), 'pause 2'); sleep();
+    ok(call('resume', { order_key: K2, client_action_id: aid() }, WRK), 'resume 2'); sleep();
+    var v2 = ok(call('adminOrder', { order_key: K2 }, ADM), 'adminOrder K2');
+    var p1 = v2.pauses[0], p2 = v2.pauses[1];
+    errIs(call('adminFixTime', { order_key: K2, kind: 'pause', id: p2.id, started_at: iso(Date.parse(p1.ended_at) - 500), ended_at: p2.ended_at, reason: 'тест' }, ADM), 'validation', 'пауза на паузу', 'Накладається на паузу');
+    errIs(call('adminFixTime', { order_key: K2, kind: 'pause', id: p1.id, started_at: iso(Date.parse(v2.stages[0].started_at) - 60000), ended_at: p1.ended_at, reason: 'тест' }, ADM), 'validation', 'пауза до початку етапу', 'під час етапу');
+
+    // Open stage given an end: choose what next
+    var openEnd = iso(Date.now() - 1000);
+    var st0 = v2.stages[0];
+    errIs(call('adminFixTime', { order_key: K2, kind: 'stage', id: st0.id, started_at: st0.started_at, ended_at: openEnd, reason: 'тест' }, ADM), 'validation', 'відкритий етап без вибору', 'оберіть, що далі');
+    var done = ok(call('adminFixTime', { order_key: K2, kind: 'stage', id: st0.id, started_at: st0.started_at, ended_at: openEnd, then: 'finish', reason: 'забув завершити' }, ADM), 'завершити через виправлення');
+    assertEq_(done.order.state, 'done', 'замовлення завершено');
+    assertEq_(done.order.finished_at, openEnd, 'finished_at = новий кінець');
+    var o2 = ok(call('getOrder', { order_key: K2 }, WRK), 'getOrder').order;
+    assertEq_(o2.work_sec + o2.wait_sec, secBetween_(o2.started_at, o2.finished_at), 'робота + очікування = від початку до кінця');
+
+    // Reset with confirmation
+    errIs(call('adminResetOrder', { order_key: K2, confirm: 'Д1' }, ADM), 'validation', 'скинути без правильного номера');
+    ok(call('adminResetOrder', { order_key: K2, confirm: 'Д962' }, ADM), 'скинути');
+    assertEq_(findOrder_(db_(), K2), null, 'скинуто');
+    assert_(auditLast('Скинуто замовлення'), 'AuditLog: скинуто');
+
+    // 7. Parameters: validation, nothing written without changes
+    errIs(call('adminSettingsSave', { values: { app_poll_seconds: 5 } }, ADM), 'validation', 'автооновлення 5 с');
+    errIs(call('adminSettingsSave', { values: { timezone: 'Mars/Base' } }, ADM), 'validation', 'часовий пояс');
+    var cur = ok(call('adminSettings', {}, ADM), 'settings').values;
+    ok(call('adminSettingsSave', { values: cur }, ADM), 'зберегти без змін');
+    assertEq_(auditLast('Змінено параметр'), null, 'без змін — без записів');
+
+    // 8. Audit list: newest first, filter by person
+    var log = ok(call('adminAudit', { login: ADM.login }, ADM), 'adminAudit').rows;
+    assert_(log.length >= 5 && log.every(function (r) { return r.login === ADM.login; }), 'фільтр за людиною');
+    assert_(log.every(function (r, i) { return i === 0 || log[i - 1].ts >= r.ts; }), 'новіші зверху');
+    Logger.log('testAdmin: OK');
+  } finally {
+    TEST_MODE_ = false;
+    TEST_JOURNAL_ = null;
+    cleanup();
   }
 }

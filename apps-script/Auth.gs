@@ -65,6 +65,7 @@ function login_(req) {
   }
   cache.remove(fk);
 
+  var mustChange = bool_(user.must_change_password);
   var hours = Number(getSetting_('session_hours')) || 720;
   var sess = {
     login: login,
@@ -72,9 +73,19 @@ function login_(req) {
     role: role,
     expires_at: new Date(Date.now() + hours * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z')
   };
+  if (mustChange) sess.must_change = true;
   var token = newToken_();
   PropertiesService.getScriptProperties().setProperty(SESSION_PREFIX + hashHex_(token), JSON.stringify(sess));
-  var out = { token: token, name: sess.name, role: sess.role, expires_at: sess.expires_at };
+  try {
+    withLock_(function () {
+      var t = readTable_('Users');
+      var row = t.rows.filter(function (r) { return normLogin_(r.login) === login; })[0];
+      if (row) updateRow_(t, row, { last_login: nowIso_() });
+    });
+  } catch (e) { /* the login itself is fine without last_login */ }
+  var out = { token: token, name: sess.name, role: sess.role, expires_at: sess.expires_at, can_admin: canAdminUser_(user) };
+  // Temporary password: nothing else until it is changed (the site shows the «new password» screen).
+  if (mustChange) { out.must_change = true; return out; }
   // Один виклик на вхід: одразу й головний екран (для ролей застосунку). Помилка тут вхід не скасовує.
   if (req.with_board !== false && (role === 'worker' || role === 'admin')) {
     try { out.board = apiGetBoard_({}, sess); } catch (e) { out.boardError = e && e.message ? e.message : 'Не вдалося завантажити дані'; }
@@ -110,7 +121,8 @@ function apiLogout_(req, session) {
 }
 
 function apiMe_(req, session) {
-  return { login: session.login, name: session.name, role: session.role, expires_at: session.expires_at, serverTime: nowIso_() };
+  return { login: session.login, name: session.name, role: session.role, expires_at: session.expires_at, serverTime: nowIso_(),
+    can_admin: canAdminUser_(findUser_(session.login)), must_change: !!session.must_change };
 }
 
 /** Видаляє всі сесії користувача (після зміни пароля чи вимкнення). */

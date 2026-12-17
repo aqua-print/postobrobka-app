@@ -178,7 +178,8 @@ function apiGetStats_(req, session) {
     byDay: byDay,
     byStage: byStage,
     orders: list,
-    serverTime: now
+    serverTime: now,
+    user: userInfo_(session)
   };
 }
 

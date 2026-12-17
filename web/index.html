@@ -51,6 +51,28 @@
     </form>
   </section>
 
+  <!-- Temporary password → the person sets their own -->
+  <section id="pass-view" class="login" hidden>
+    <img class="login__logo logo--on-light" src="logo/aqua-print_black.png" alt="Aqua Print" width="200" height="38" loading="lazy">
+    <img class="login__logo logo--on-dark" src="logo/aqua-print_white.png" alt="Aqua Print" width="200" height="38" loading="lazy">
+    <form id="pass-form" class="login__card" novalidate>
+      <h1 class="login__title">Новий пароль</h1>
+      <p class="login__sub">Ви увійшли з тимчасовим паролем. Придумайте свій — щонайменше 8 символів.</p>
+      <input type="text" name="username" autocomplete="username" id="pass-user" hidden>
+      <label class="field">
+        <span class="field__label">Новий пароль</span>
+        <input id="pass-new" class="input" type="password" autocomplete="new-password" minlength="8" required>
+      </label>
+      <label class="field">
+        <span class="field__label">Ще раз</span>
+        <input id="pass-again" class="input" type="password" autocomplete="new-password" minlength="8" required>
+      </label>
+      <p id="pass-error" class="login__error" role="alert" hidden></p>
+      <button id="pass-submit" class="btn btn--primary btn--block" type="submit">Зберегти і почати роботу</button>
+      <button id="pass-cancel" class="btn btn--ghost btn--block" type="button">Вийти</button>
+    </form>
+  </section>
+
   <!-- Застосунок -->
   <div id="app-view" hidden>
     <header class="topbar">

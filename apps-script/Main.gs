@@ -12,6 +12,7 @@ var ROLES = ['worker', 'manager', 'admin'];
 function actions_() {
   var ALL = ['worker', 'manager', 'admin'];
   var WORK = ['worker', 'admin'];
+  var ADM = ['manager', 'admin'];
   return {
     login: { fn: null, roles: [] },
     logout: { fn: apiLogout_, roles: ALL },
@@ -28,7 +29,25 @@ function actions_() {
     'perf.log': { fn: apiPerfLog_, roles: ALL },
     getStats: { fn: apiGetStats_, roles: ['manager', 'admin'] },
     journalCheck: { fn: apiJournalCheck_, roles: WORK },
-    journalConfirm: { fn: apiJournalConfirm_, roles: WORK }
+    journalConfirm: { fn: apiJournalConfirm_, roles: WORK },
+    changePassword: { fn: apiChangePassword_, roles: ALL },
+    // Admin tab: manager and admin reach the function, requireAdmin_ checks can_admin there.
+    adminPeople: { fn: apiAdminPeople_, roles: ADM },
+    adminUserSave: { fn: apiAdminUserSave_, roles: ADM },
+    adminUserPassword: { fn: apiAdminUserPassword_, roles: ADM },
+    adminLists: { fn: apiAdminLists_, roles: ADM },
+    adminListSave: { fn: apiAdminListSave_, roles: ADM },
+    adminPromote: { fn: apiAdminPromote_, roles: ADM },
+    adminJournals: { fn: apiAdminJournals_, roles: ADM },
+    adminJournalCheck: { fn: apiAdminJournalCheck_, roles: ADM },
+    adminJournalConfirm: { fn: apiAdminJournalConfirm_, roles: ADM },
+    adminFindOrders: { fn: apiAdminFindOrders_, roles: ADM },
+    adminOrder: { fn: apiAdminOrder_, roles: ADM },
+    adminFixTime: { fn: apiAdminFixTime_, roles: ADM },
+    adminResetOrder: { fn: apiAdminResetOrder_, roles: ADM },
+    adminSettings: { fn: apiAdminSettings_, roles: ADM },
+    adminSettingsSave: { fn: apiAdminSettingsSave_, roles: ADM },
+    adminAudit: { fn: apiAdminAudit_, roles: ADM }
   };
 }
 
@@ -68,6 +87,10 @@ function handleInner_(req) {
     var def = actions_()[action];
     if (!def) fail_('validation', 'Невідома дія: ' + action);
     var session = timed_('session', function () { return requireSession_(req.token); });
+    // Temporary password: only changing it (and leaving) is possible until then.
+    if (session.must_change && ['changePassword', 'logout', 'me', 'perf.log'].indexOf(action) < 0) {
+      fail_('must_change', 'Змініть тимчасовий пароль.');
+    }
     if (req.test_mode) enterBenchMode_(session);
     else if (action === 'benchCleanup') fail_('validation', 'benchCleanup лише з test_mode.');
     return dispatch_(action, req, session);

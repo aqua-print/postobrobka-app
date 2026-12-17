@@ -23,9 +23,11 @@ var SCHEMA = {
   ],
   StageTypes: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   PauseReasons: [['name', 't'], ['active', 'b'], ['sort', 'n']],
-  Users: [['login', 't'], ['password_hash', 't'], ['salt', 't'], ['name', 't'], ['role', 't'], ['active', 'b']],
+  Users: [['login', 't'], ['password_hash', 't'], ['salt', 't'], ['name', 't'], ['role', 't'], ['active', 'b'],
+    ['can_admin', 'b'], ['must_change_password', 'b'], ['last_login', 't']],
   Settings: [['key', 't'], ['value', 't'], ['note', 't']],
-  Perf: [['ts', 't'], ['login', 't'], ['kind', 't'], ['ms', 'n'], ['note', 't']]
+  Perf: [['ts', 't'], ['login', 't'], ['kind', 't'], ['ms', 'n'], ['note', 't']],
+  AuditLog: [['ts', 't'], ['login', 't'], ['name', 't'], ['action', 't'], ['object', 't'], ['before', 't'], ['after', 't'], ['reason', 't']]
 };
 
 var DEFAULT_STAGE_TYPES = [
@@ -57,6 +59,7 @@ function defaultSettings_() {
     ['session_hours', '720', 'Скільки годин живе вхід (720 = 30 днів)'],
     ['timezone', 'Europe/Kyiv', 'Часовий пояс для дашборда'],
     ['long_stage_warn_hours', '4', 'Після скількох годин етапу показувати попередження'],
+    ['app_poll_seconds', '30', 'Як часто застосунок оновлює екран, секунд'],
     ['journal_changed_by', '', 'Хто додав поточний журнал (заповнюється автоматично)'],
     ['journal_changed_at', '', 'Коли додано поточний журнал (заповнюється автоматично)']
   ];

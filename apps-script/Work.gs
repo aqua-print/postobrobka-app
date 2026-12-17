@@ -158,6 +158,7 @@ function buildBoard_(db, session, journal) {
     currentMonth: journal ? journal.currentMonth : getSetting_('journal_current_month'),
     journalError: journal ? journal.error : null,
     journalReminder: journalReminder_(TEST_NOW_ ? new Date(TEST_NOW_) : null),
+    pollSec: Number(getSetting_('app_poll_seconds')) || 30,
     serverTime: now
   };
 }

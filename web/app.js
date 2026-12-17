@@ -4,7 +4,7 @@
 
   var THEME_KEY = 'postobrobka_theme';
   var USER_KEY = 'postobrobka_user';
-  var POLL_MS = 30000;          // auto refresh while the tab is visible
+  var POLL_MS = 30000;          // auto refresh while the tab is visible (the server may set another: board.pollSec)
   var BG_RETRIES = 3, BG_RETRY_MS = 3000; // background refresh: quiet retries (e.g. network not up yet after unlock)
   var LOAD_STUCK_MS = 45000;    // a load that never settled must not block refreshes forever
 
@@ -78,14 +78,44 @@
   function showLogin(message) {
     closeSheet(true);
     $('app-view').hidden = true;
+    $('pass-view').hidden = true;
     $('login-view').hidden = false;
     var e = $('login-error');
     if (message) { e.innerHTML = message; e.hidden = false; } else e.hidden = true;
     setTimeout(function () { $('login-login').focus(); }, 0);
   }
 
+  // ---------- Temporary password: the person sets their own before anything else ----------
+  function showPass() {
+    closeSheet(true);
+    $('app-view').hidden = true;
+    $('login-view').hidden = true;
+    $('pass-view').hidden = false;
+    $('pass-error').hidden = true;
+    $('pass-user').value = (S.user && S.user.login) || '';
+    setTimeout(function () { $('pass-new').focus(); }, 0);
+  }
+  function onPassSubmit(ev) {
+    ev.preventDefault();
+    var a = $('pass-new').value, b = $('pass-again').value, err = $('pass-error'), btn = $('pass-submit');
+    function show(t) { err.textContent = t; err.hidden = false; }
+    if (a.length < 8) return show('Щонайменше 8 символів.');
+    if (a !== b) return show('Паролі не збігаються.');
+    err.hidden = true;
+    setLoading(btn, true);
+    Api.call('changePassword', { password: a }).then(function () {
+      $('pass-new').value = ''; $('pass-again').value = '';
+      showApp();
+      loadBoard(false);
+    }, function (e) {
+      if (e.code === 'auth') { handleError(e); return; }
+      show(e.code === 'network' ? 'Немає зв\'язку. Спробуйте ще раз.' : e.message);
+    }).then(function () { setLoading(btn, false); });
+  }
+
   function showApp() {
     $('login-view').hidden = true;
+    $('pass-view').hidden = true;
     $('app-view').hidden = false;
     var u = S.user || {};
     $('btn-dashboard').hidden = u.role !== 'admin';
@@ -118,8 +148,9 @@
         return;
       }
       Api.setToken(d.token);
-      saveUser({ name: d.name, role: d.role });
+      saveUser({ name: d.name, role: d.role, login: login });
       $('login-password').value = '';
+      if (d.must_change) { showPass(); return; }
       showApp();
       // Один виклик: вхід одразу повертає головний екран. Якщо ні — довантажуємо окремо.
       if (d.board && epoch === S.epoch) { setBoard(d.board); Api.perfMark('open:login', performance.now() - t0); }
@@ -257,7 +288,8 @@
   /** Спільна обробка помилок. opts: {retry} */
   function handleError(e, opts) {
     opts = opts || {};
-    if (e.code === 'auth') { S.epoch++; Api.lockAndClear(); S.board = null; S.sig = ''; showLogin('Сесія закінчилась. Увійдіть знову.'); return; }
+    if (e.code === 'must_change') { showPass(); return; }
+    if (e.code === 'auth') { S.epoch++; Api.lockAndClear(); S.board = null; S.sig = ''; showLogin(e.message && e.message.indexOf('вимкнено') >= 0 ? esc(e.message) : 'Сесія закінчилась. Увійдіть знову.'); return; }
     if (e.code === 'forbidden') { logout(); showLogin('Цей вхід не має доступу до застосунку працівника.'); return; }
     if (e.code === 'network') { showNetError(opts.retry); return; }
     showMsg(e.message, 'danger');
@@ -955,9 +987,16 @@
       if (document.visibilityState === 'visible' && Api.getToken() && !$('app-view').hidden) loadBoard(false);
     });
     setInterval(tick, 1000);
-    setInterval(function () {
-      if (document.visibilityState === 'visible' && Api.getToken() && !$('app-view').hidden) loadBoard(false);
-    }, POLL_MS);
+    (function poll() {
+      // The interval comes from the settings (board.pollSec, 10–600 s); it is re-read before every wait.
+      var ms = S.board && S.board.pollSec ? Math.max(10, Math.min(600, Number(S.board.pollSec))) * 1000 : POLL_MS;
+      setTimeout(function () {
+        if (document.visibilityState === 'visible' && Api.getToken() && !$('app-view').hidden) loadBoard(false);
+        poll();
+      }, ms);
+    })();
+    $('pass-form').addEventListener('submit', onPassSubmit);
+    $('pass-cancel').addEventListener('click', logout);
 
     if (!window.API_URL) { showLogin('Не налаштовано адресу сервера (config.js).'); return; }
     if (Api.getToken()) {

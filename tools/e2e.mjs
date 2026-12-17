@@ -388,6 +388,29 @@ await step('Вийти → форма входу, токен прибрано', 
   assert(!(await ev(`localStorage.getItem('postobrobka_board')`)), 'пам\'ять екрана витерто');
 });
 
+await step('Тимчасовий пароль: вхід → екран «Новий пароль» → робота; старий пароль більше не діє', async () => {
+  const api = (b) => fetch(BASE + '/api', { method: 'POST', body: JSON.stringify(b) }).then((r) => r.json());
+  const adm = (await api({ action: 'login', login: 'admin', password: 'dev-pass-123', with_board: false })).data.token;
+  const r = await api({ action: 'adminUserPassword', token: adm, login: 'olena', password: 'Temp-pass-1' });
+  assert(r.ok, 'тимчасовий пароль: ' + JSON.stringify(r));
+  await ev(`document.getElementById('login-login').value='olena'; document.getElementById('login-password').value='Temp-pass-1'; true`);
+  await click('#login-submit');
+  await waitFor(`!document.getElementById('pass-view').hidden && document.getElementById('app-view').hidden`, 'екран нового пароля');
+  await ev(`document.getElementById('pass-new').value='Olena-own-1'; document.getElementById('pass-again').value='Olena-own-2'; true`);
+  await click('#pass-submit');
+  await waitFor(`document.getElementById('pass-error').textContent.indexOf('не збігаються')>=0`, 'паролі не збігаються');
+  await ev(`document.getElementById('pass-again').value='Olena-own-1'; true`);
+  await click('#pass-submit');
+  await waitFor(`!document.getElementById('app-view').hidden && document.querySelectorAll('#board .card, #board [data-key]').length`, 'головний екран');
+  const old = await api({ action: 'login', login: 'olena', password: 'Temp-pass-1' });
+  assert(old.error, 'тимчасовий більше не діє');
+  const own = await api({ action: 'login', login: 'olena', password: 'Olena-own-1', with_board: false });
+  assert(own.ok && !own.data.must_change, 'новий пароль діє');
+  await click('#btn-menu');
+  await click('#btn-logout');
+  await waitFor(`!document.getElementById('login-view').hidden`, 'форма входу');
+});
+
 await step('Логотип: на вході — чорний у світлій темі, білий у темній; на головному екрані немає', async () => {
   const shown = () => ev(`[].filter.call(document.querySelectorAll('.login__logo'), function(i){return i.offsetWidth>0}).map(function(i){return i.getAttribute('src')+':'+i.offsetWidth+':'+(i.complete&&i.naturalWidth>0)}).join(',')`);
   await ev(`document.documentElement.setAttribute('data-theme','light'); true`);
