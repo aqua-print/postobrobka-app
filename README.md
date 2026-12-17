@@ -101,6 +101,8 @@
 
 Локально без Google: `node tools/dev-server.mjs` → <http://localhost:8787/?as=ivan>
 (тестові дані з імітації; логіни `ivan`, `olena`, `admin`, пароль `dev-pass-123` — лише для локального сервера).
+Якщо поруч лежить репозиторій `postobrobka-dashboard`, той самий сервер показує дашборд: <http://localhost:8787/dashboard/?as=boss>
+(логін `boss`, роль manager; серед тестових даних — завершені замовлення грудня з етапами і паузами).
 
 ## Перевірки
 
@@ -120,14 +122,11 @@
 - `getStats` для дашборда (сервер готовий і розгорнутий; вхід керівника з `with_stats` повертає статистику одразу).
 - Перевірки: `node tools/gas-local-test.mjs`, `node tools/e2e.mjs` — усе проходить.
 
-**На чому зупинились:** сайт дашборда (етап 3). У репозиторії `aqua-print/postobrobka-dashboard`
-недороблене лежить у гілці `wip/dashboard` (не в `main`): `web/index.html`, копії `theme.css`, `api.js`, іконок і логотипів.
-Ще немає `dashboard.js`, `dashboard.css`, `config.js` і перевірок.
+**Оновлення 17.12:** дашборд (етап 3) готовий до перевірки в гілці `wip/dashboard` репозиторію
+`aqua-print/postobrobka-dashboard`, браузерні перевірки проходять. Після перевірки — злиття в `main`, далі етап 4.
 
 **Що робити далі, першим кроком:**
 1. У таблиці «Постобробка — облік»: «Постобробка → Налаштувати аркуші (setup)» (додасть аркуш Perf і рядки
    `journal_changed_by` / `journal_changed_at` у Settings), потім `runAllTests` (нові тести `testStats`, `testNewJournal`).
-2. Продовжити дашборд у гілці `wip/dashboard`: `dashboard.css` і `dashboard.js` за макетом `design/dashboard-light-dark.png`.
-   Потім: показ дашборда в `tools/dev-server.mjs` (з тестовими завершеними замовленнями) і браузерні перевірки.
-   Після перевірки — злити в `main`.
+2. Перевірити дашборд (`node tools/dev-server.mjs` → `/dashboard/?as=boss`) і злити `wip/dashboard` у `main`.
 3. Етап 4 — GitHub Pages для обох сайтів (`.github/workflows/pages.yml`) і README для розгортання.
