@@ -2,7 +2,7 @@
 // «Computer» — the browser tab; «phone» — the same worker logged in separately, calling the API directly.
 // Run: node tools/e2e-conflicts.mjs
 import { spawn } from 'node:child_process';
-import { launchBrowser } from './browser.mjs';
+import { openPage } from './browser.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,31 +19,17 @@ process.on('exit', cleanup);
 
 const server = spawn(process.execPath, [path.join(here, 'dev-server.mjs')], { env: { ...process.env, PORT: String(PORT), API_DELAY_MS: '300' }, stdio: 'ignore' });
 procs.push(server);
-const browser = launchBrowser({ port: DBG, prefix: 'pb-e2e-' }); // separate Chromium, password manager off (tools/browser.mjs)
-procs.push(browser);
 
 async function waitHttp(url, tries = 100) {
   for (let i = 0; i < tries; i++) { try { const r = await fetch(url); if (r.ok) return r; } catch (e) { /* ще не готовий */ } await sleep(100); }
   throw new Error('Не відповідає: ' + url);
 }
 await waitHttp(BASE + '/');
-const targets = await (await waitHttp(`http://127.0.0.1:${DBG}/json/list`)).json();
-const page = targets.find((t) => t.type === 'page');
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r) => ws.addEventListener('open', r, { once: true }));
-let msgId = 0;
-const pending = new Map(), errors = [];
-ws.addEventListener('message', (ev) => {
-  const m = JSON.parse(ev.data);
-  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-  if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
-  if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value || a.description).join(' '));
-});
-const cdp = (method, params = {}) => new Promise((res, rej) => {
-  const id = ++msgId;
-  pending.set(id, (m) => (m.error ? rej(new Error(method + ': ' + m.error.message)) : res(m.result)));
-  ws.send(JSON.stringify({ id, method, params }));
-});
+const browserPage = await openPage({ touch: false }); // Firefox from Playwright (tools/browser.mjs); never Chromium or Edge
+procs.push(browserPage);
+const errors = browserPage.errors;
+const cdp = browserPage.cdp;
+const ws = { close: () => browserPage.close() };
 async function ev(expr) {
   const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
   if (r.exceptionDetails) throw new Error('JS: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text) + '\n  у ' + expr.slice(0, 120));
@@ -238,6 +224,6 @@ await step('без помилок JavaScript у консолі', async () => {
 });
 
 console.log(failed ? `\n${failed} перевірок НЕ пройдено` : '\nУсі перевірки конфліктів пройдено');
-ws.close();
+await ws.close();
 cleanup();
 process.exit(failed ? 1 : 0);

@@ -1,0 +1,8 @@
+{
+  "name": "postobrobka-app-tools",
+  "private": true,
+  "description": "Only for local checks (tools/): Playwright runs them in Firefox. The sites and Apps Script do not use npm.",
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}
