@@ -36,16 +36,24 @@ function assertEq_(actual, expected, msg) {
 }
 
 var CORE_TESTS = ['testPure', 'testJournal', 'testAuth', 'testScenario', 'testStats', 'testNewJournal'];
-var ADMIN_TESTS = ['testConflicts', 'testAdmin', 'testDemo'];
+var ADMIN_TESTS = ['testConflicts', 'testAdmin'];
+var DEMO_TESTS = ['testDemo']; // separate: runTestsAdmin alone takes ~4.5 min of the 6
 var TEST_BUDGET_MS = 4 * 60 * 1000; // a new test does not start after this: Google stops a run at 6 min
 
 function runTestsCore() { runTestGroup_('runTestsCore', CORE_TESTS); }
 function runTestsAdmin() { runTestGroup_('runTestsAdmin', ADMIN_TESTS); }
+function runTestsDemo() { runTestGroup_('runTestsDemo', DEMO_TESTS); }
 
 /** Both parts in one run while time allows; otherwise stops between tests and says what to run next. */
 function runAllTests() {
-  var left = runTestGroup_('runAllTests', CORE_TESTS.concat(ADMIN_TESTS));
+  var left = runTestGroup_('runAllTests', CORE_TESTS.concat(ADMIN_TESTS, DEMO_TESTS));
   if (!left.length) Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
+}
+
+/** Which runners cover the given tests (in order). */
+function groupsFor_(names) {
+  var groups = [['runTestsCore', CORE_TESTS], ['runTestsAdmin', ADMIN_TESTS], ['runTestsDemo', DEMO_TESTS]];
+  return groups.filter(function (g) { return names.some(function (n) { return g[1].indexOf(n) >= 0; }); }).map(function (g) { return g[0]; });
 }
 
 /**
@@ -67,7 +75,7 @@ function runTestGroup_(groupName, names) {
   var sec = Math.round((Date.now() - t0) / 1000);
   if (left.length) {
     Logger.log(groupName + ': за ' + sec + ' с пройдено все, що встигло; ще не запущено: ' + left.join(', ') +
-      '. Запустіть ' + (left.every(function (n) { return ADMIN_TESTS.indexOf(n) >= 0; }) ? 'runTestsAdmin' : 'їх окремо') + '.');
+      '. Запустіть ' + groupsFor_(left).join(', ') + '.');
   } else {
     Logger.log(groupName + ': усе пройдено за ' + sec + ' с.');
   }
