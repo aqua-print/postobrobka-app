@@ -216,9 +216,13 @@
    */
   function loadBoard(refresh, btn, promise) {
     if (S.pending) return Promise.resolve();
-    if (S.loading && Date.now() - S.loadingSince < LOAD_STUCK_MS) return Promise.resolve();
+    // Skip only if a load for the current screen is already on its way. A load started before an action
+    // (other epoch) will be dropped on arrival, so it must not block the refresh after a refused action.
+    if (S.loading && S.loadingEpoch === S.epoch && Date.now() - S.loadingSince < LOAD_STUCK_MS) return Promise.resolve();
     S.loading = true;
     S.loadingSince = Date.now();
+    S.loadingEpoch = S.epoch;
+    var mine = S.loadSeq = (S.loadSeq || 0) + 1;
     setLoading(btn, true);
     $('btn-refresh').classList.add('is-loading');
     var epoch = S.epoch, attempt = 0;
@@ -242,8 +246,9 @@
       if (e.code === 'network') { S.stale = true; paintSub(); return; }
       handleError(e, {});
     }).then(function () {
-      S.loading = false;
       setLoading(btn, false);
+      if (mine !== S.loadSeq) return; // a newer load is still on its way
+      S.loading = false;
       $('btn-refresh').classList.remove('is-loading');
       $('board').setAttribute('aria-busy', 'false');
     });
@@ -420,6 +425,17 @@
         return b;
     }
     return b;
+  }
+
+  /**
+   * The order as the worker sees it when opening the action: the server refuses the action (bad_state)
+   * if the real state differs — e.g. the order was paused or finished on another device meanwhile.
+   */
+  function expectedOf(o) {
+    var e = { state: o.state };
+    if (o.state === 'in_progress' && o.stage && o.stage.stage_id && o.stage.stage_id !== 'local') e.stage_id = o.stage.stage_id;
+    if (o.state === 'paused' && o.pause && o.pause.pause_id && o.pause.pause_id !== 'local') e.pause_id = o.pause.pause_id;
+    return e;
   }
 
   function findOrder(key) {
@@ -646,6 +662,7 @@
     var o = findOrder(key);
     if (!o) return;
     var st = o.stage;
+    var expected = mode === 'start' ? null : expectedOf(o);
     var seq = mode === 'start' ? 1 : mode === 'next' ? (st ? st.seq + 1 : (o.stages_count || 0) + 1) : st.seq;
     var ctx = mode === 'next' ? esc(o.number) + ' · ' + esc(o.client) + (st ? ' · етап ' + st.seq + ' завершиться' : '')
       : mode === 'edit' ? esc(o.number) + ' · ' + esc(o.client) + ' · етап ' + st.seq
@@ -681,9 +698,9 @@
           var v = p.value(el);
           var comment = el.querySelector('[data-comment]').value.trim();
           if (mode === 'edit') {
-            runSteps([{ action: 'updateStage', params: { stage_id: st.stage_id, stage_type: v.name, custom_text: v.custom, comment: comment } }]);
+            runSteps([{ action: 'updateStage', params: { stage_id: st.stage_id, stage_type: v.name, custom_text: v.custom, comment: comment, expected: expected } }]);
           } else if (mode === 'next') {
-            runSteps([{ action: 'nextStage', params: { order_key: key, stage_type: v.name, custom_text: v.custom, comment: comment, current_stage_id: st ? st.stage_id : '', client_action_id: actionId } }]);
+            runSteps([{ action: 'nextStage', params: { order_key: key, stage_type: v.name, custom_text: v.custom, comment: comment, current_stage_id: st ? st.stage_id : '', expected: expected, client_action_id: actionId } }]);
           } else {
             var startStep = { action: 'start', params: { order_key: key, stage_type: v.name, custom_text: v.custom, comment: comment, client_action_id: actionId } };
             if (S.board.active) { closeSheet(true); openBusySheet(startStep, o); return; }
@@ -697,6 +714,7 @@
     var o = findOrder(key);
     if (!o) return;
     var st = o.stage;
+    var expected = expectedOf(o);
     var p = picker({ items: S.board.pauseReasons, cls: 'tiles tiles--list', itemCls: 'tile', label: 'Причина паузи', otherPlaceholder: 'напр. «чекаємо фарбу для бортів»' });
     var actionId = Api.uuid();
     openSheet(
@@ -713,7 +731,7 @@
         ok.addEventListener('click', function () {
           if (S.pending) return;
           var v = p.value(el);
-          runSteps([{ action: 'pause', params: { order_key: key, reason: v.name, custom_reason: v.custom, client_action_id: actionId } }]);
+          runSteps([{ action: 'pause', params: { order_key: key, reason: v.name, custom_reason: v.custom, expected: expected, client_action_id: actionId } }]);
         });
       });
   }
@@ -725,6 +743,7 @@
     var verb = step.action === 'start' ? 'почати' : 'продовжити';
     var p = picker({ items: S.board.pauseReasons, cls: 'chips', itemCls: 'chip', label: 'Причина паузи для ' + a.number });
     var pauseId = Api.uuid();
+    var expectedA = expectedOf(a);
     openSheet(
       '<h2 id="sheet-title" class="sheet__title">Зараз у роботі ' + esc(a.number) + '</h2>' +
       '<p class="sheet__text">Щоб ' + verb + ' ' + esc(target.number) + ' · ' + esc(target.client) + ', поставте ' + esc(a.number) +
@@ -743,7 +762,7 @@
         ok.addEventListener('click', function () {
           if (S.pending) return;
           var v = p.value(el);
-          runSteps([{ action: 'pause', params: { order_key: a.order_key, reason: v.name, custom_reason: v.custom, client_action_id: pauseId } }, step]);
+          runSteps([{ action: 'pause', params: { order_key: a.order_key, reason: v.name, custom_reason: v.custom, expected: expectedA, client_action_id: pauseId } }, step]);
         });
       });
   }
@@ -756,6 +775,7 @@
     var work = o.work_sec + (running ? e : 0);
     var wait = o.wait_sec + (o.state === 'paused' ? e : 0);
     var actionId = Api.uuid();
+    var expected = expectedOf(o);
     var ctx = [o.number, o.client, o.item].filter(Boolean).map(esc).join(' · ');
     openSheet(
       '<p class="sheet__ctx">' + ctx + '</p>' +
@@ -778,14 +798,15 @@
         var ok = el.querySelector('[data-ok]');
         ok.addEventListener('click', function () {
           if (S.pending) return;
-          runSteps([{ action: 'finish', params: { order_key: key, client_action_id: actionId } }]);
+          runSteps([{ action: 'finish', params: { order_key: key, expected: expected, client_action_id: actionId } }]);
         });
       });
   }
 
   function resume(key) {
     var o = findOrder(key);
-    var step = { action: 'resume', params: { order_key: key, client_action_id: Api.uuid() } };
+    if (!o) return;
+    var step = { action: 'resume', params: { order_key: key, expected: expectedOf(o), client_action_id: Api.uuid() } };
     if (S.board.active) { openBusySheet(step, o); return; }
     runSteps([step], { onBusy: function () { openBusySheet(step, findOrder(key) || o); } });
   }

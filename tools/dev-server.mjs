@@ -150,6 +150,13 @@ http.createServer((req, res) => {
     res.writeHead(200); res.end(m);
     return;
   }
+  // Reset an order (all its rows) for checks: /__dev/reset?key=2026-12/Д31
+  if (url.pathname === '/__dev/reset') {
+    const key = String(url.searchParams.get('key') || '');
+    if (/^[\d-]+\/[^'\\]+$/.test(key)) g(`resetOrder_('${key}')`);
+    res.writeHead(200); res.end(key);
+    return;
+  }
   // Shift of the server clock for checks («оновлено HH:MM» changes): /__dev/clock?min=7 (0 — back).
   if (url.pathname === '/__dev/clock') {
     const min = Number(url.searchParams.get('min')) || 0;

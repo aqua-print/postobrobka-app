@@ -222,6 +222,26 @@ function stateMsg_(o) {
   return 'Замовлення ' + o.number + ' вже в роботі.';
 }
 
+/**
+ * What the client saw before the action: req.expected = {state, stage_id, pause_id}.
+ * Checked under the lock against the real row; any difference → bad_state and nothing changes
+ * (an action from a stale screen — the order was changed on another device or tab).
+ * Returns true if the client sent expectations (new clients always do).
+ */
+var CHANGED_MSG = 'Стан замовлення змінився на іншому пристрої.';
+function checkExpected_(db, o, req) {
+  var e = req.expected;
+  if (!e || typeof e !== 'object') return false;
+  if (!e.state) fail_('validation', 'Не вказано очікуваний стан (expected.state).');
+  if (str_(e.state) !== o.state) fail_('bad_state', CHANGED_MSG, { actual_state: o.state });
+  if (e.stage_id != null && str_(e.stage_id) !== str_(o.current_stage_id)) fail_('bad_state', CHANGED_MSG, { actual_state: o.state });
+  if (e.pause_id != null) {
+    var ids = openPauses_(db, o).map(function (p) { return p.pause_id; });
+    if (ids.indexOf(str_(e.pause_id)) < 0) fail_('bad_state', CHANGED_MSG, { actual_state: o.state });
+  }
+  return true;
+}
+
 function requireOwnInProgress_(o, session) {
   if (o.state !== 'in_progress') fail_('bad_state', stateMsg_(o));
   if (o.current_worker_login !== session.login) fail_('bad_state', 'Замовлення ' + o.number + ' зараз у роботі в іншого працівника.');
@@ -439,6 +459,7 @@ function apiNextStage_(req, session) {
   var key = reqKey_(req);
   return runAction_(req, session, true, function (db) {
     var o = mustOrder_(db, key);
+    checkExpected_(db, o, req);
     requireOwnInProgress_(o, session);
     var expected = str_(req.current_stage_id);
     if (expected && expected !== o.current_stage_id) fail_('bad_state', 'Етап уже змінено. Екран оновлено.');
@@ -461,6 +482,7 @@ function apiUpdateStage_(req, session) {
     if (s.ended_at) fail_('bad_state', 'Етап уже закритий. Виправити його може адміністратор у таблиці.');
     var o = findOrder_(db, s.order_key);
     if (!o || runKey_(o) !== runKey_(s)) fail_('bad_state', 'Етап належить до попереднього запуску замовлення.');
+    if (checkExpected_(db, o, req) && s.stage_id !== str_(o.current_stage_id)) fail_('bad_state', CHANGED_MSG, { actual_state: o.state });
     if (o.state === 'done') fail_('bad_state', stateMsg_(o));
     var st = stageInput_(db, req);
     var patch = { stage_type: st.stage_type, custom_text: st.custom_text };
@@ -474,6 +496,7 @@ function apiPause_(req, session) {
   var key = reqKey_(req);
   return runAction_(req, session, true, function (db) {
     var o = mustOrder_(db, key);
+    checkExpected_(db, o, req);
     if (o.state === 'paused') fail_('bad_state', 'Замовлення ' + o.number + ' вже на паузі.');
     requireOwnInProgress_(o, session);
     var r = reasonInput_(db, req);
@@ -494,6 +517,7 @@ function apiResume_(req, session) {
   var key = reqKey_(req);
   return runAction_(req, session, true, function (db) {
     var o = mustOrder_(db, key);
+    checkExpected_(db, o, req);
     if (o.state !== 'paused') fail_('bad_state', stateMsg_(o));
     ensureNoActive_(db, session, key);
     var now = actionTime_(req, db, o);
@@ -516,7 +540,10 @@ function apiFinish_(req, session) {
   var key = reqKey_(req);
   return runAction_(req, session, true, function (db) {
     var o = mustOrder_(db, key);
+    var saw = checkExpected_(db, o, req);
     if (o.state === 'done') fail_('bad_state', stateMsg_(o));
+    // Finishing a paused order only when the worker saw it paused (the «На паузі» card) — never a silent end of a pause.
+    if (o.state === 'paused' && !saw) fail_('bad_state', stateMsg_(o));
     if (o.state === 'in_progress' && o.current_worker_login !== session.login) {
       fail_('bad_state', 'Замовлення ' + o.number + ' зараз у роботі в іншого працівника.');
     }

@@ -33,6 +33,7 @@ function runAllTests() {
   testScenario();
   testStats();
   testNewJournal();
+  testConflicts();
   Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
 }
 
@@ -512,7 +513,8 @@ function testScenarioBody_() {
     sleep();
     ok(call('pause', { order_key: 'TEST/Д903', reason: reason, client_action_id: aid() }, A), 'pause Д903');
     sleep();
-    ok(call('finish', { order_key: 'TEST/Д903', client_action_id: aid() }, B), 'B завершує Д903 з паузи');
+    errIs(call('finish', { order_key: 'TEST/Д903', client_action_id: aid() }, B), 'bad_state', 'завершити з паузи, не бачивши паузи');
+    ok(call('finish', { order_key: 'TEST/Д903', expected: { state: 'paused' }, client_action_id: aid() }, B), 'B завершує Д903 з паузи (бачив «На паузі»)');
     var g3 = ok(call('getOrder', { order_key: 'TEST/Д903' }, A), 'getOrder Д903').order;
     assertEq_(g3.stages[0].ended_at, ok(call('getOrder', { order_key: 'TEST/Д903' }, A), '').pauses[0].started_at, 'етап закрито в момент паузи');
     assert_(g3.wait_sec >= 1, 'пауза до завершення — очікування');
@@ -525,7 +527,7 @@ function testScenarioBody_() {
     assertEq_(b.active.stage.seq, 1, 'K2: новий запуск починається з етапу 1, старі етапи не рахуються');
     assertEq_(b.active.stages_count, 1, 'K2: у запуску 1 етап');
     ok(call('pause', { order_key: K2, reason: reason, client_action_id: aid() }, A), 'K2: пауза');
-    ok(call('finish', { order_key: K2, client_action_id: aid() }, A), 'K2: завершити з паузи після перезапуску');
+    ok(call('finish', { order_key: K2, expected: { state: 'paused' }, client_action_id: aid() }, A), 'K2: завершити з паузи після перезапуску');
     var gk2 = ok(call('getOrder', { order_key: K2 }, A), 'getOrder K2').order;
     assertEq_(gk2.stages_count, 1, 'K2: підсумки лише по новому запуску');
 
@@ -549,7 +551,7 @@ function testScenarioBody_() {
     });
     b = ok(call('pause', { order_key: K4, reason: reason, client_action_id: aid() }, A), 'K4: пауза при старому рядку done');
     assert_(b.paused.some(function (x) { return x.order_key === K4 && x.stage.seq === 1; }), 'K4 на паузі, етап 1');
-    ok(call('finish', { order_key: K4, client_action_id: aid() }, A), 'K4: завершити — не «вже завершене»');
+    ok(call('finish', { order_key: K4, expected: { state: 'paused' }, client_action_id: aid() }, A), 'K4: завершити — не «вже завершене»');
 
     // Скидання замовлення: видаляє всі рядки (усі запуски) з Orders, Stages, Pauses.
     var cnt = countOrderRows_(K4);
@@ -564,5 +566,123 @@ function testScenarioBody_() {
     cleanupTestData();
     TEST_MODE_ = false;
     TEST_JOURNAL_ = null;
+  }
+}
+
+
+/**
+ * Two devices of one worker (and another worker): an action from a stale screen must be refused with bad_state
+ * and must change nothing. «Phone» acts first, «computer» still shows the old state (expected = what it saw).
+ */
+function testConflicts() {
+  guarded_('testConflicts', testConflictsBody_);
+}
+
+function testConflictsBody_() {
+  var K = 'TEST/Д911';
+  var A = { login: 'test_a', name: 'Тест А', role: 'worker' };
+  var B = { login: 'test_b', name: 'Тест Б', role: 'worker' };
+  var n = 0;
+  function aid() { return 'test-' + Utilities.getUuid() + '-' + (n++); }
+  function call(action, params, who) { return dispatch_(action, params || {}, who || A); }
+  function ok(r, what) { assert_(r.ok, what + ': ' + (r.error || '') + ' ' + (r.message || '')); return r.data; }
+  function sleep() { Utilities.sleep(TEST_SLEEP_MS); }
+  /** Everything an action could change (not the running counters). */
+  function snap() {
+    var db = db_();
+    loadRuns_(db, null);
+    var o = findOrder_(db, K);
+    return JSON.stringify({
+      state: o.state, cur: o.current_stage_id, who: o.current_worker_login, fin: o.finished_at,
+      stages: orderStages_(db, o).map(function (x) { return [x.stage_id, x.stage_type, x.custom_text, x.ended_at, x.comment]; }),
+      pauses: orderPauses_(db, o).map(function (x) { return [x.pause_id, x.ended_at]; })
+    });
+  }
+  function refused(action, params, what, who) {
+    var before = snap();
+    var r = call(action, Object.assign({ order_key: K, client_action_id: aid() }, params), who);
+    assert_(!r.ok && r.error === 'bad_state', what + ': очікувалась bad_state, отримано ' + JSON.stringify(r).slice(0, 300));
+    assertEq_(snap(), before, what + ': нічого не змінилось');
+  }
+  function view() {
+    var b = ok(call('getBoard', {}), 'getBoard');
+    if (b.active && b.active.order_key === K) return b.active;
+    return b.paused.filter(function (o) { return o.order_key === K; })[0] || null;
+  }
+
+  TEST_MODE_ = true;
+  TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST' };
+  TEST_JOURNAL_.orders[K] = { key: K, month: 'TEST', number: 'Д911', client: 'Тест-конфлікт', item: 'тест', description: '', manager: '',
+    accepted: '', deadline: '', deadline_iso: '', notes: '', status: 'active' };
+  cleanupTestData();
+  try {
+    var types = ok(call('getBoard', {}), 'getBoard').stageTypes, reason = ok(call('getBoard', {}), '').pauseReasons[0];
+    var t1 = types[0], t2 = types[1];
+    ok(call('start', { order_key: K, stage_type: t1, client_action_id: aid() }), 'start');
+    var seen = view();                                   // the computer's screen: in progress, stage 1
+    var S1 = seen.stage.stage_id;
+    var running = { state: 'in_progress', stage_id: S1 };
+    sleep();
+
+    // 1. Pause on the phone → stale actions on the computer
+    ok(call('pause', { order_key: K, reason: reason, expected: running, client_action_id: aid() }), 'phone: pause');
+    var P1 = view().pause.pause_id;
+    refused('nextStage', { stage_type: t2, current_stage_id: S1, expected: running }, 'на паузі: nextStage з комп\'ютера');
+    refused('pause', { reason: reason, expected: running }, 'на паузі: pause з комп\'ютера');
+    refused('finish', { expected: running }, 'на паузі: finish з комп\'ютера');
+    refused('updateStage', { stage_id: S1, stage_type: t2, expected: running }, 'на паузі: updateStage з комп\'ютера');
+    refused('nextStage', { stage_type: t2 }, 'на паузі: nextStage без expected (старий сайт)');
+    refused('finish', {}, 'на паузі: finish без expected (старий сайт) — пауза не знімається мовчки');
+    refused('pause', { reason: reason, expected: running }, 'на паузі: pause іншого працівника', B);
+    assertEq_(view().state, 'paused', 'після всіх спроб замовлення на паузі');
+
+    // 2. Resume on the phone, pause again → a stale «Продовжити» (old pause) is refused
+    var pausedSeen = { state: 'paused', pause_id: P1 };
+    ok(call('resume', { order_key: K, expected: pausedSeen, client_action_id: aid() }), 'phone: resume');
+    refused('resume', { expected: pausedSeen }, 'продовжено на телефоні: resume з комп\'ютера');
+    sleep();
+    ok(call('pause', { order_key: K, reason: reason, expected: running, client_action_id: aid() }), 'phone: pause again');
+    var P2 = view().pause.pause_id;
+    assert_(P2 && P2 !== P1, 'нова пауза');
+    refused('resume', { expected: pausedSeen }, 'нова пауза: resume зі старою pause_id');
+    ok(call('resume', { order_key: K, expected: { state: 'paused', pause_id: P2 }, client_action_id: aid() }), 'resume з правильною pause_id');
+    sleep();
+
+    // 3. Next stage on the phone → stale stage on the computer
+    ok(call('nextStage', { order_key: K, stage_type: t2, current_stage_id: S1, expected: running, client_action_id: aid() }), 'phone: nextStage');
+    var S2 = view().stage.stage_id;
+    refused('nextStage', { stage_type: t1, current_stage_id: S1, expected: running }, 'етап змінено: nextStage');
+    refused('pause', { reason: reason, expected: running }, 'етап змінено: pause');
+    refused('finish', { expected: running }, 'етап змінено: finish');
+    refused('updateStage', { stage_id: S2, stage_type: t1, expected: running }, 'етап змінено: updateStage нового етапу з очікуванням старого');
+    var r = call('updateStage', { stage_id: S1, stage_type: t2, expected: running });
+    assert_(!r.ok && r.error === 'bad_state', 'етап змінено: updateStage закритого етапу');
+    ok(call('updateStage', { stage_id: S2, stage_type: t2, comment: 'ok', expected: { state: 'in_progress', stage_id: S2 } }), 'updateStage з правильним станом');
+    sleep();
+
+    // 4. Finish on the phone → any action from the computer
+    var running2 = { state: 'in_progress', stage_id: S2 };
+    ok(call('finish', { order_key: K, expected: running2, client_action_id: aid() }), 'phone: finish');
+    refused('nextStage', { stage_type: t1, current_stage_id: S2, expected: running2 }, 'завершено: nextStage');
+    refused('pause', { reason: reason, expected: running2 }, 'завершено: pause');
+    refused('resume', { expected: { state: 'paused', pause_id: P2 } }, 'завершено: resume');
+    refused('finish', { expected: running2 }, 'завершено: finish');
+    refused('finish', { expected: { state: 'paused', pause_id: P2 } }, 'завершено: finish з картки «На паузі»');
+    refused('updateStage', { stage_id: S2, stage_type: t1, expected: running2 }, 'завершено: updateStage');
+    var start2 = call('start', { order_key: K, stage_type: t1, client_action_id: aid() });
+    assert_(!start2.ok && start2.error === 'bad_state', 'завершено: start ще раз');
+
+    // 5. Expected state is checked before anything else: a wrong expectation on a correct request
+    TEST_JOURNAL_.orders['TEST/Д912'] = Object.assign({}, TEST_JOURNAL_.orders[K], { key: 'TEST/Д912', number: 'Д912' });
+    ok(call('start', { order_key: 'TEST/Д912', stage_type: t1, client_action_id: aid() }), 'start Д912');
+    var r2 = call('pause', { order_key: 'TEST/Д912', reason: reason, expected: { state: 'paused' }, client_action_id: aid() });
+    assert_(!r2.ok && r2.error === 'bad_state', 'пауза, коли клієнт думав, що вже на паузі');
+    assertEq_(r2.actual_state, 'in_progress', 'сервер каже фактичний стан');
+    ok(call('finish', { order_key: 'TEST/Д912', expected: { state: 'in_progress' }, client_action_id: aid() }), 'finish Д912');
+    Logger.log('testConflicts: OK');
+  } finally {
+    TEST_MODE_ = false;
+    TEST_JOURNAL_ = null;
+    cleanupTestData();
   }
 }
