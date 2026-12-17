@@ -427,17 +427,30 @@ function apiAdminPromote_(req, session) {
 function apiAdminJournals_(req, session) {
   requireAdmin_(session);
   var s = getSettings_();
-  var counts = {};
-  readTable_('Orders').rows.forEach(function (o) {
-    if (o.state === 'done' || !visibleKey_(o.order_key)) return;
-    counts[o.month] = (counts[o.month] || 0) + 1;
-  });
+  // «Прийнято в роботу» — рядки журналу з цим статусом (те саме, з чого застосунок будує список);
+  // з них «почато» — є в обліку (Orders); решта — у застосунку серед доступних.
+  var journal = null, journalError = '';
+  try { journal = getJournal_(false); } catch (e) { journalError = e.message || String(e); }
+  var started = {};
+  readTable_('Orders').rows.forEach(function (o) { if (visibleKey_(o.order_key)) started[o.order_key] = o.state; });
   function j(url, month, by, at) {
-    return { url: url, month: month, label: month ? monthLabel_(month) : '', inProgress: counts[month] || 0, changedBy: by || '', changedAt: at || '' };
+    var accepted = null, inWork = null;
+    if (journal) {
+      accepted = 0; inWork = 0;
+      Object.keys(journal.orders).forEach(function (k) {
+        var r = journal.orders[k];
+        if (r.month !== month || r.status !== 'active' || !visibleKey_(k)) return;
+        accepted++;
+        if (started[k]) inWork++;
+      });
+    }
+    return { url: url, month: month, label: month ? monthLabel_(month) : '', accepted: accepted, started: inWork,
+      notStarted: accepted == null ? null : accepted - inWork, changedBy: by || '', changedAt: at || '' };
   }
   return {
     current: j(s.journal_current_url, s.journal_current_month, s.journal_changed_by, s.journal_changed_at),
-    previous: j(s.journal_previous_url, s.journal_previous_month)
+    previous: j(s.journal_previous_url, s.journal_previous_month),
+    journalError: journalError
   };
 }
 
