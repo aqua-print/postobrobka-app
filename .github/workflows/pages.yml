@@ -1,4 +1,7 @@
 # Publishes the web/ folder to GitHub Pages on every push to main (and by hand from the Actions tab).
+# Two jobs, as in GitHub's starter workflows: «build» uploads the site, «deploy» publishes it.
+# (In one job deploy-pages asked for the artifact 0.4 s after the upload and did not see it yet:
+# «No artifacts named "github-pages" were found».)
 name: Pages
 
 on:
@@ -17,16 +20,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
