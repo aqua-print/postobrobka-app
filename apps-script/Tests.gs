@@ -351,6 +351,10 @@ function testStatsBody_() {
     assertEq_(day.kpi.donePeriod, 1, 'за день 12.11');
     assertEq_(day.byDay.length, 14, '«День» — 14 стовпчиків');
     assertEq_(day.byDay[13].date, '2026-11-12', 'останній — обраний день');
+    assertEq_(day.kpi.weekOfPeriod.from, '2026-11-09', 'тиждень обраного дня з понеділка');
+    assertEq_(day.kpi.weekOfPeriod.done + '/' + day.kpi.weekOfPeriod.days, '2/5', 'за тиждень 2 завершені за 5 робочих днів');
+    assertEq_(day.kpi.dayAvgWeek, 0.4, 'у середньому за день тижня');
+    assertEq_(typeof day.kpi.doneYesterday, 'number', 'є «вчора»');
     Logger.log('testStats: OK');
   } finally {
     cleanupTestData();

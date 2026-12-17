@@ -63,6 +63,12 @@ function apiGetStats_(req, session) {
   var bounds = function (a, b) { return { start: kyivDayStartIso_(a), end: kyivDayStartIso_(addDays_(b, 1)) }; };
   var period = bounds(from, to);
   var todayB = bounds(today, today);
+  var yesterday = addDays_(today, -1);
+  var yesterdayB = bounds(yesterday, yesterday);
+  // Week of the period end (for «on average per day this week»): Monday … min(Sunday, today).
+  var toWeekStart = addDays_(to, 1 - weekday_(to));
+  var toWeekEnd = addDays_(toWeekStart, 6) < today ? addDays_(toWeekStart, 6) : today;
+  var toWeekB = bounds(toWeekStart, addDays_(toWeekStart, 6));
   var weekB = bounds(weekStart, addDays_(weekStart, 6));
   var chartFrom = from === to ? addDays_(to, 1 - STATS_DAY_BARS) : from;
   var chartB = bounds(chartFrom, to);
@@ -140,12 +146,29 @@ function apiGetStats_(req, session) {
       };
     });
 
+  // Average per day of that week: days so far, weekends only if something was finished (as on the chart).
+  var weekPerDay = {};
+  done.forEach(function (o) {
+    if (!inRange_(o.finished_at, toWeekB)) return;
+    var dd = kyivDay_(o.finished_at);
+    weekPerDay[dd] = (weekPerDay[dd] || 0) + 1;
+  });
+  var weekDone = 0, weekDays = 0;
+  for (var wd = toWeekStart; wd <= toWeekEnd; wd = addDays_(wd, 1)) {
+    var n = weekPerDay[wd] || 0;
+    weekDone += n;
+    if (n > 0 || weekday_(wd) <= 5) weekDays++;
+  }
+
   return {
     period: { from: from, to: to },
     today: today,
     kpi: {
       doneToday: done.filter(function (o) { return inRange_(o.finished_at, todayB); }).length,
       doneWeek: done.filter(function (o) { return inRange_(o.finished_at, weekB); }).length,
+      doneYesterday: done.filter(function (o) { return inRange_(o.finished_at, yesterdayB); }).length,
+      dayAvgWeek: weekDays ? Math.round(weekDone / weekDays * 10) / 10 : 0,
+      weekOfPeriod: { from: toWeekStart, to: addDays_(toWeekStart, 6), done: weekDone, days: weekDays },
       donePeriod: donePeriod.length,
       inProgress: inProgress,
       paused: paused,
