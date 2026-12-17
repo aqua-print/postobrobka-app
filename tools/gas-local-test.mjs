@@ -21,7 +21,6 @@ step('налаштування журналів', () => {
      setSetting_('journal_previous_url', 'https://docs.google.com/spreadsheets/d/NOV/edit');
      setSetting_('journal_previous_month', '2026-11');`);
 });
-g('TEST_SLEEP_MS = 1100');
 
 // Справжні дані ДО тестів: користувач (зокрема з логіном, схожим на тестові) і почате замовлення.
 const dumpReal = () => JSON.stringify(['Users', 'Orders', 'Stages', 'Pauses'].map((n) =>
@@ -43,6 +42,12 @@ step('testJournal', () => g('testJournal()'));
 step('testAuth', () => g('testAuth()'));
 step('testScenario', () => g('testScenario()'));
 step('runAllTests', () => g('runAllTests()'));
+step('runTestsCore і runTestsAdmin окремо', () => { g('runTestsCore()'); g('runTestsAdmin()'); });
+step('ліміт часу: група зупиняється між тестами і каже, що лишилось', () => {
+  const left = g(`(function () { var b = TEST_BUDGET_MS; TEST_BUDGET_MS = -1; try { return runTestGroup_('demo', ADMIN_TESTS); } finally { TEST_BUDGET_MS = b; } })()`);
+  assert(JSON.stringify(left) === '["testAdmin"]', 'лишилось: ' + JSON.stringify(left));
+  assert(g('TEST_CLOCK_MS_') === 0, 'тестовий годинник повернуто');
+});
 step('тести не змінили справжніх рядків Users, Orders, Stages, Pauses', () => {
   const after = dumpReal();
   assert(after === realBefore, 'змінено:\n' + realBefore + '\n' + after);
@@ -60,6 +65,22 @@ step('захист: guarded_ ловить зміну справжніх дани
   try { g(`guarded_('demo', function () { var t = readTable_('Users'); updateRow_(t, t.rows[0], { name: 'зіпсовано' }); })`); } catch (e) { caught = e.message; }
   assert(/ЗМІНИВ СПРАВЖНІ ДАНІ: аркуш Users/.test(caught), 'не спіймано: ' + caught);
   g(`(function () { var t = readTable_('Users'); updateRow_(t, t.rows[0], { name: 'Дарія' }); })()`);
+});
+
+step('cleanupTestData: прибирає залишки обірваного запуску, справжнє не чіпає', () => {
+  // As if testAdmin was stopped by the time limit: test users with sessions, audit rows, a TEST item, a TEST/ order.
+  g(`addUser('test_adm', 'Test-pass-123', 'Тест Адмін', 'admin'); addUser('test_mgr', 'Test-pass-123', 'Тест М', 'manager');`);
+  const t = post({ action: 'login', login: 'test_adm', password: 'Test-pass-123', with_board: false }).data.token;
+  assert(post({ action: 'adminListSave', token: t, kind: 'stages', op: 'add', name: 'TEST залишок' }).ok, 'пункт TEST');
+  g(`TEST_MODE_ = true; TEST_JOURNAL_ = { orders: { 'TEST/Д999': { key: 'TEST/Д999', month: 'TEST', number: 'Д999', client: 'т', item: 'т', description: '', manager: '', accepted: '', deadline: '', deadline_iso: '', notes: '', status: 'active' } }, currentMonth: 'TEST' };
+     dispatch_('start', { order_key: 'TEST/Д999', stage_type: 'Поклейка плівки', client_action_id: 'left-1' }, { login: 'test_mgr', name: 'Т', role: 'worker' });
+     TEST_MODE_ = false; TEST_JOURNAL_ = null;`);
+  const res = g('cleanupTestData()');
+  assert(res.Users === 2 && res.Orders === 1 && res.Stages === 1 && res.StageTypes === 1 && res.AuditLog >= 1 && res['Сесії'] >= 1, 'видалено: ' + JSON.stringify(res));
+  assert(post({ action: 'me', token: t }).error === 'auth', 'сесію тестового закрито');
+  assert(dumpReal() === realBefore, 'справжні дані змінено');
+  const again = g('cleanupTestData()');
+  assert(Object.keys(again).every((k) => again[k] === 0), 'вдруге нічого: ' + JSON.stringify(again));
 });
 
 step('реальний потік через doPost з журналом', () => {

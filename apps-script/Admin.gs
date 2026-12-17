@@ -554,7 +554,7 @@ function apiAdminFixTime_(req, session) {
     var o = findOrder_(db, key);
     if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено.');
     var now = nowIso_();
-    var future = new Date(Date.now() + 60000).toISOString();
+    var future = new Date(nowMs_() + 60000).toISOString();
     if (newStart > future || (newEnd && newEnd > future)) fail_('validation', 'Час не може бути в майбутньому.');
     if (newEnd && newEnd <= newStart) fail_('validation', 'Кінець має бути пізніше за початок.');
     var stages = orderStages_(db, o), pauses = orderPauses_(db, o);

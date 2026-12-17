@@ -381,7 +381,7 @@ function loadRuns_(db, sinceIso) {
  * подію цього запуску; інакше — серверний час.
  */
 function actionTime_(req, db, o) {
-  var now = Date.now();
+  var now = nowMs_();
   var t = Date.parse(req.client_time);
   var ms = !isNaN(t) && Math.abs(t - now) <= 120000 ? Math.min(t, now) : now;
   if (o) {

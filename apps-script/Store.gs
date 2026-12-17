@@ -74,8 +74,12 @@ function fail_(code, message, extra) {
   throw e;
 }
 
+/** Shift of the clock for tests (ms): tests move time forward instead of sleeping. Always 0 outside tests. */
+var TEST_CLOCK_MS_ = 0;
+function nowMs_() { return Date.now() + TEST_CLOCK_MS_; }
+
 function nowIso_() {
-  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  return new Date(nowMs_()).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 function secBetween_(fromIso, toIso) {

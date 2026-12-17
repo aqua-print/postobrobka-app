@@ -7,16 +7,25 @@
  *                    test_w_<випадкове>, test_m_<випадкове>; видаляє лише їх.
  *  testScenario()  — повний сценарій роботи на тестових замовленнях TEST/… (журнал не читається),
  *                    після тесту рядки TEST/… видаляються.
- *  runAllTests()   — усе разом.
+ *  testStats, testNewJournal, testConflicts, testAdmin — дашборд, новий журнал, конфлікти пристроїв, адмінка.
  *
- * testAuth і testScenario знімають знімок усіх нетестових рядків Users, Orders, Stages, Pauses
- * до і після запуску й падають, якщо щось змінилось. Видалення — лише через deleteTestRows_(),
- * який ніколи не видаляє рядок без test_ (Users) або TEST/ (інші аркуші).
+ *  runTestsCore()  — testPure, testJournal, testAuth, testScenario, testStats, testNewJournal.
+ *  runTestsAdmin() — testConflicts, testAdmin.
+ *  runAllTests()   — обидві частини; якщо час запуску підходить до ліміту Google (6 хв), зупиняється
+ *                    між тестами і пише, що запустити далі (тест посередині не обривається).
+ *  cleanupTestData() — прибрати все тестове, що лишилось після обірваного запуску (і пункт меню).
+ *
+ * Тести знімають знімок усіх нетестових рядків (GUARDED_SHEETS) до і після запуску й падають, якщо щось
+ * змінилось. Видалення — лише через deleteTestRows_(), який ніколи не видаляє рядок без test_ (Users,
+ * AuditLog), TEST/ (замовлення) або «TEST » (етапи й причини).
+ * Замість очікування тести зсувають годинник сервера (TEST_CLOCK_MS_), тож пауз немає.
  *
  * Результат — у «Журналі виконання». Помилка тесту = виняток із поясненням.
  */
 
-var TEST_SLEEP_MS = 2000;
+/** One «second» between test actions: the clock moves forward, nobody waits. */
+var TEST_STEP_MS = 2000;
+function testTick_() { TEST_CLOCK_MS_ += TEST_STEP_MS; }
 
 function assert_(cond, msg) {
   if (!cond) throw new Error('ТЕСТ НЕ ПРОЙДЕНО: ' + msg);
@@ -26,16 +35,43 @@ function assertEq_(actual, expected, msg) {
   if (actual !== expected) throw new Error('ТЕСТ НЕ ПРОЙДЕНО: ' + msg + ' — очікувалось ' + JSON.stringify(expected) + ', отримано ' + JSON.stringify(actual));
 }
 
+var CORE_TESTS = ['testPure', 'testJournal', 'testAuth', 'testScenario', 'testStats', 'testNewJournal'];
+var ADMIN_TESTS = ['testConflicts', 'testAdmin'];
+var TEST_BUDGET_MS = 4 * 60 * 1000; // a new test does not start after this: Google stops a run at 6 min
+
+function runTestsCore() { runTestGroup_('runTestsCore', CORE_TESTS); }
+function runTestsAdmin() { runTestGroup_('runTestsAdmin', ADMIN_TESTS); }
+
+/** Both parts in one run while time allows; otherwise stops between tests and says what to run next. */
 function runAllTests() {
-  testPure();
-  testJournal();
-  testAuth();
-  testScenario();
-  testStats();
-  testNewJournal();
-  testConflicts();
-  testAdmin();
-  Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
+  var left = runTestGroup_('runAllTests', CORE_TESTS.concat(ADMIN_TESTS));
+  if (!left.length) Logger.log('УСІ ТЕСТИ ПРОЙДЕНО');
+}
+
+/**
+ * Runs tests in order with one check of the real rows around the whole group.
+ * Returns the names not run because of the time limit.
+ */
+function runTestGroup_(groupName, names) {
+  var t0 = Date.now();
+  var left = [];
+  guarded_(groupName, function () {
+    names.forEach(function (name, i) {
+      if (left.length) { left.push(name); return; }
+      if (i > 0 && Date.now() - t0 > TEST_BUDGET_MS) { left.push(name); return; }
+      var t = Date.now();
+      globalThis[name]();
+      Logger.log('   ' + name + ': ' + Math.round((Date.now() - t) / 1000) + ' с');
+    });
+  });
+  var sec = Math.round((Date.now() - t0) / 1000);
+  if (left.length) {
+    Logger.log(groupName + ': за ' + sec + ' с пройдено все, що встигло; ще не запущено: ' + left.join(', ') +
+      '. Запустіть ' + (left.every(function (n) { return ADMIN_TESTS.indexOf(n) >= 0; }) ? 'runTestsAdmin' : 'їх окремо') + '.');
+  } else {
+    Logger.log(groupName + ': усе пройдено за ' + sec + ' с.');
+  }
+  return left;
 }
 
 // ---------- Захист справжніх даних ----------
@@ -78,13 +114,23 @@ function assertRealRowsUntouched_(before, testName) {
   Logger.log(testName + ': справжні рядки ' + GUARDED_SHEETS.join(', ') + ' не змінено.');
 }
 
-/** Запускає тест і перевіряє, що нетестові рядки лишились як були. */
+var GUARD_DEPTH_ = 0;
+/**
+ * Запускає тест і перевіряє, що нетестові рядки лишились як були. Усередині групи (runTestsCore …)
+ * знімок один на всю групу: так швидше, а перевірка та сама.
+ */
 function guarded_(testName, fn) {
+  if (GUARD_DEPTH_ > 0) { runWithCleanClock_(fn); return; }
   var before = snapshotRealRows_();
   var err = null;
-  try { fn(); } catch (e) { err = e; }
+  GUARD_DEPTH_++;
+  try { runWithCleanClock_(fn); } catch (e) { err = e; } finally { GUARD_DEPTH_--; }
   assertRealRowsUntouched_(before, testName);
   if (err) throw err;
+}
+function runWithCleanClock_(fn) {
+  TEST_CLOCK_MS_ = 0;
+  try { fn(); } finally { TEST_CLOCK_MS_ = 0; }
 }
 
 /**
@@ -97,17 +143,26 @@ function deleteTestRows_(sheetName, pred) {
     var t = readTable_(sheetName);
     var targets = t.rows.filter(function (r) { return isTestRow_(sheetName, r) && pred(r); })
       .map(function (r) { return r._row; })
-      .sort(function (a, b) { return b - a; });
-    var n = 0;
+      .sort(function (a, b) { return a - b; });
+    // Neighbouring rows → blocks; bottom block first, so the numbers above stay valid.
+    var blocks = [];
     targets.forEach(function (rowNum) {
-      var vals = t.sheet.getRange(rowNum, 1, 1, t.headers.length).getValues()[0];
-      var obj = {};
-      t.headers.forEach(function (h, i) { if (h) obj[h] = normCell_(vals[i]); });
-      if (!isTestRow_(sheetName, obj) || !pred(obj)) {
-        throw new Error('Захист: рядок ' + rowNum + ' аркуша ' + sheetName + ' не тестовий — видалення зупинено.');
-      }
-      t.sheet.deleteRow(rowNum);
-      n++;
+      var last = blocks[blocks.length - 1];
+      if (last && last.start + last.count === rowNum) last.count++; else blocks.push({ start: rowNum, count: 1 });
+    });
+    var n = 0;
+    blocks.reverse().forEach(function (b) {
+      // One fresh read of the block: every row in it must still be a test row.
+      var vals = t.sheet.getRange(b.start, 1, b.count, t.headers.length).getValues();
+      vals.forEach(function (row, i) {
+        var obj = {};
+        t.headers.forEach(function (h, j) { if (h) obj[h] = normCell_(row[j]); });
+        if (!isTestRow_(sheetName, obj) || !pred(obj)) {
+          throw new Error('Захист: рядок ' + (b.start + i) + ' аркуша ' + sheetName + ' не тестовий — видалення зупинено.');
+        }
+      });
+      if (b.count === 1) t.sheet.deleteRow(b.start); else t.sheet.deleteRows(b.start, b.count);
+      n += b.count;
     });
     return n;
   });
@@ -241,11 +296,52 @@ function removeTestUsers_(logins) {
   return deleteTestRows_('Users', function (r) { return list.indexOf(normLogin_(r.login)) >= 0; });
 }
 
-/** Видаляє рядки TEST/… з Orders, Stages, Pauses. Інших рядків не чіпає. */
-function cleanupTestData() {
+/** Видаляє рядки TEST/… з Orders, Stages, Pauses. Інших рядків не чіпає. Повертає {аркуш: скільки}. */
+function cleanupTestOrders_() {
+  var out = {};
   ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
-    deleteTestRows_(name, function (r) { return String(r.order_key).indexOf(TEST_KEY_PREFIX) === 0; });
+    out[name] = deleteTestRows_(name, function (r) { return String(r.order_key).indexOf(TEST_KEY_PREFIX) === 0; });
   });
+  return out;
+}
+
+/** Закриває сесії логінів, що починаються з test_ (зокрема тих, кого вже немає в Users). */
+function revokeTestSessions_() {
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties();
+  var n = 0;
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf(SESSION_PREFIX) !== 0) return;
+    var login = '';
+    try { login = normLogin_(JSON.parse(all[k]).login); } catch (e) { return; }
+    if (login.indexOf(TEST_USER_PREFIX) === 0) { props.deleteProperty(k); n++; }
+  });
+  return n;
+}
+
+/**
+ * Прибирає все, що лишили тести (зокрема обірвані лімітом часу): користувачів test_*, замовлення TEST/*,
+ * етапи й причини «TEST …», записи AuditLog від test_*, їхні сесії. Справжні рядки не чіпає — та сама
+ * перевірка, що в тестах (знімок до і після). Пункт меню «Постобробка → Прибрати тестові дані».
+ */
+function cleanupTestData() {
+  var res = {};
+  guarded_('cleanupTestData', function () {
+    var users = readTable_('Users').rows.filter(function (r) { return isTestRow_('Users', r); }).map(function (r) { return normLogin_(r.login); });
+    users.forEach(function (l) { try { CacheService.getScriptCache().remove(failKey_(l)); } catch (e) { /* ok */ } });
+    res['Сесії'] = revokeTestSessions_();
+    res.Users = deleteTestRows_('Users', function () { return true; });
+    var o = cleanupTestOrders_();
+    res.Orders = o.Orders; res.Stages = o.Stages; res.Pauses = o.Pauses;
+    res.StageTypes = deleteTestRows_('StageTypes', function () { return true; });
+    res.PauseReasons = deleteTestRows_('PauseReasons', function () { return true; });
+    res.AuditLog = deleteTestRows_('AuditLog', function () { return true; });
+    clearConfig_();
+  });
+  var text = Object.keys(res).map(function (k) { return k + ': ' + res[k]; }).join(', ');
+  Logger.log('cleanupTestData: видалено — ' + text + '. Справжні рядки не змінено.');
+  try { SpreadsheetApp.getUi().alert('Прибрано тестові дані', 'Видалено — ' + text + '.\nСправжні рядки не змінено.', SpreadsheetApp.getUi().ButtonSet.OK); } catch (e) { /* run from the editor */ }
+  return res;
 }
 
 function testScenario() {
@@ -299,7 +395,7 @@ function testStatsBody_() {
   var M = { login: 'test_m', name: 'Тест Керівник', role: 'manager' };
   var W = { login: 'test_w', name: 'Тест Працівник', role: 'worker' };
   TEST_MODE_ = true;
-  cleanupTestData();
+  cleanupTestOrders_();
   try {
     var O = readTable_('Orders'), ST = readTable_('Stages'), PA = readTable_('Pauses');
     function order(n, state, started, finished, work, wait, count) {
@@ -362,7 +458,7 @@ function testStatsBody_() {
     assertEq_(typeof day.kpi.doneYesterday, 'number', 'є «вчора»');
     Logger.log('testStats: OK');
   } finally {
-    cleanupTestData();
+    cleanupTestOrders_();
     TEST_MODE_ = false;
   }
 }
@@ -381,13 +477,13 @@ function testScenarioBody_() {
   function call(action, params, who) { return dispatch_(action, params || {}, who); }
   function ok(r, what) { assert_(r.ok, what + ': ' + (r.error || '') + ' ' + (r.message || '')); return r.data; }
   function errIs(r, code, what) { assert_(!r.ok && r.error === code, what + ': очікувалась помилка ' + code + ', отримано ' + JSON.stringify(r)); }
-  function sleep() { Utilities.sleep(TEST_SLEEP_MS); }
+  function sleep() { testTick_(); }
 
   TEST_MODE_ = true;
   TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST' };
   TEST_JOURNAL_.orders[K1] = jrow(K1, 'Тест-клієнт 1', '2026-12-20');
   TEST_JOURNAL_.orders[K2] = jrow(K2, 'Тест-клієнт 2', '2026-12-18');
-  cleanupTestData();
+  cleanupTestOrders_();
   try {
     var b = ok(call('getBoard', {}, A), 'getBoard');
     assertEq_(b.active, null, 'спочатку нічого не в роботі');
@@ -438,7 +534,7 @@ function testScenarioBody_() {
 
     // 4. A: Почати K2, при цьому Продовжити K1 → busy
     // client_time: момент натискання береться, якщо він у межах ±2 хв, інакше — серверний час.
-    var pressed = new Date(Math.floor(Date.now() / 1000) * 1000 - 30000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    var pressed = new Date(Math.floor(nowMs_() / 1000) * 1000 - 30000).toISOString().replace(/\.\d{3}Z$/, 'Z');
     b = ok(call('start', { order_key: K2, stage_type: type1, client_time: pressed, client_action_id: aid() }, A), 'start K2');
     assertEq_(b.active.order_key, K2, 'K2 у роботі');
     assertEq_(b.active.started_at, pressed, 'час старту = client_time (натискання 30 с тому)');
@@ -449,7 +545,7 @@ function testScenarioBody_() {
     sleep();
 
     // 5. A: Завершити K2
-    var tooOld = new Date(Date.now() - 10 * 60000).toISOString();
+    var tooOld = new Date(nowMs_() - 10 * 60000).toISOString();
     b = ok(call('finish', { order_key: K2, client_time: tooOld, client_action_id: aid() }, A), 'finish K2');
     assertEq_(b.active, null, 'K2 завершено');
     var k2row = findOrder_(db_(), K2);
@@ -566,7 +662,7 @@ function testScenarioBody_() {
 
     Logger.log('testScenario: OK');
   } finally {
-    cleanupTestData();
+    cleanupTestOrders_();
     TEST_MODE_ = false;
     TEST_JOURNAL_ = null;
   }
@@ -589,7 +685,7 @@ function testConflictsBody_() {
   function aid() { return 'test-' + Utilities.getUuid() + '-' + (n++); }
   function call(action, params, who) { return dispatch_(action, params || {}, who || A); }
   function ok(r, what) { assert_(r.ok, what + ': ' + (r.error || '') + ' ' + (r.message || '')); return r.data; }
-  function sleep() { Utilities.sleep(TEST_SLEEP_MS); }
+  function sleep() { testTick_(); }
   /** Everything an action could change (not the running counters). */
   function snap() {
     var db = db_();
@@ -617,7 +713,7 @@ function testConflictsBody_() {
   TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST' };
   TEST_JOURNAL_.orders[K] = { key: K, month: 'TEST', number: 'Д911', client: 'Тест-конфлікт', item: 'тест', description: '', manager: '',
     accepted: '', deadline: '', deadline_iso: '', notes: '', status: 'active' };
-  cleanupTestData();
+  cleanupTestOrders_();
   try {
     var types = ok(call('getBoard', {}), 'getBoard').stageTypes, reason = ok(call('getBoard', {}), '').pauseReasons[0];
     var t1 = types[0], t2 = types[1];
@@ -686,7 +782,7 @@ function testConflictsBody_() {
   } finally {
     TEST_MODE_ = false;
     TEST_JOURNAL_ = null;
-    cleanupTestData();
+    cleanupTestOrders_();
   }
 }
 
@@ -701,10 +797,17 @@ function testAdmin() {
 }
 
 function testAdminBody_() {
-  var ADM = { login: 'test_adm', name: 'Тест Адмін', role: 'admin' };
-  var MGR = { login: 'test_mgr', name: 'Тест Менеджер', role: 'manager' };
-  var MGA = { login: 'test_mga', name: 'Тест Менеджер з доступом', role: 'manager' };
-  var WRK = { login: 'test_wrk', name: 'Тест Працівник', role: 'worker' };
+  // Random logins: a run cut off by the time limit does not collide with the next one.
+  var sfx = Utilities.getUuid().replace(/-/g, '').slice(0, 6);
+  function L(name) { return TEST_USER_PREFIX + name + '_' + sfx; }
+  var ADM = { login: L('adm'), name: 'Тест Адмін', role: 'admin' };
+  var MGR = { login: L('mgr'), name: 'Тест Менеджер', role: 'manager' };
+  var MGA = { login: L('mga'), name: 'Тест Менеджер з доступом', role: 'manager' };
+  var WRK = { login: L('wrk'), name: 'Тест Працівник', role: 'worker' };
+  var ADM2 = { login: L('adm2'), name: 'Тест Адмін 2', role: 'admin' };
+  var MGB = { login: L('mgb'), name: 'Тест Менеджер Б', role: 'manager' };
+  var NEW = L('new');
+  var mine = [ADM, MGR, MGA, WRK, ADM2, MGB].map(function (u) { return u.login; }).concat([NEW]);
   var n = 0;
   function aid() { return 'test-' + Utilities.getUuid() + '-' + (n++); }
   function call(action, params, who) { return dispatch_(action, params || {}, who); }
@@ -712,18 +815,23 @@ function testAdminBody_() {
   function errIs(r, code, what, text) {
     assert_(!r.ok && r.error === code && (!text || r.message.indexOf(text) >= 0), what + ': очікувалась ' + code + (text ? ' «' + text + '»' : '') + ', отримано ' + JSON.stringify(r).slice(0, 300));
   }
-  function sleep() { Utilities.sleep(TEST_SLEEP_MS); }
+  function sleep() { testTick_(); }
   function iso(ms) { return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z'); }
   function auditLast(action) {
     return readTable_('AuditLog').rows.filter(function (r) { return r.login === ADM.login && r.action === action; }).pop() || null;
   }
-  function cleanup() {
-    cleanupTestData();
-    deleteTestRows_('Users', function () { return true; });
+  /** all — also what earlier (cut off) runs left: an active test admin would break the «last admin» checks. */
+  function cleanup(all) {
+    var own = function (r) { return all || mine.indexOf(normLogin_(r.login)) >= 0; };
+    mine.forEach(function (l) { revokeSessions_(l); });
+    if (all) revokeTestSessions_();
+    var n = deleteTestRows_('Users', own);
+    cleanupTestOrders_();
     deleteTestRows_('StageTypes', function () { return true; });
     deleteTestRows_('PauseReasons', function () { return true; });
-    deleteTestRows_('AuditLog', function () { return true; });
+    deleteTestRows_('AuditLog', own);
     clearConfig_();
+    if (all && n) Logger.log('testAdmin: прибрано ' + n + ' тестових користувачів, що лишились від попереднього запуску.');
   }
 
   TEST_MODE_ = true;
@@ -734,7 +842,7 @@ function testAdminBody_() {
       accepted: '', deadline: '', deadline_iso: '', notes: '', status: 'active' };
     return key;
   }
-  cleanup();
+  cleanup(true);
   try {
     addUser(ADM.login, 'Test-pass-123', ADM.name, 'admin');
     addUser(MGR.login, 'Test-pass-123', MGR.name, 'manager');
@@ -761,13 +869,11 @@ function testAdminBody_() {
     // 2. Self and the last admin
     errIs(call('adminUserSave', { login: ADM.login, active: false }, ADM), 'validation', 'вимкнути себе', 'себе');
     errIs(call('adminUserSave', { login: ADM.login, role: 'manager' }, ADM), 'validation', 'змінити собі роль', 'себе');
-    addUser('test_adm2', 'Test-pass-123', 'Тест Адмін 2', 'admin');
-    var ADM2 = { login: 'test_adm2', name: 'Тест Адмін 2', role: 'admin' };
+    addUser(ADM2.login, 'Test-pass-123', ADM2.name, 'admin');
     ok(call('adminUserSave', { login: ADM.login, active: false }, ADM2), 'другий адмін вимикає першого');
     errIs(call('adminUserSave', { login: ADM2.login, role: 'worker' }, ADM2), 'validation', 'останній адмін сам себе', 'себе');
     ok(call('adminUserSave', { login: ADM.login, active: true }, ADM2), 'увімкнути назад');
     ok(call('adminUserSave', { login: ADM2.login, active: false }, ADM), 'вимкнути другого');
-    var MGB = { login: 'test_mgb', name: 'Тест Менеджер Б', role: 'manager' };
     addUser(MGB.login, 'Test-pass-123', MGB.name, 'manager');
     ok(call('adminUserSave', { login: MGB.login, can_admin: true }, ADM), 'доступ MGB');
     errIs(call('adminUserSave', { login: ADM.login, active: false }, MGB), 'validation', 'останнього адміна не вимкнути', 'останній адміністратор');
@@ -788,11 +894,11 @@ function testAdminBody_() {
     ok(call('adminUserSave', { login: WRK.login, active: true }, ADM), 'увімкнути');
 
     // 4. New person with a temporary password → must change it first
-    errIs(call('adminUserSave', { create: true, login: 'test_new', name: 'Тест Новий', role: 'worker', password: 'short' }, ADM), 'validation', 'короткий пароль');
+    errIs(call('adminUserSave', { create: true, login: NEW, name: 'Тест Новий', role: 'worker', password: 'short' }, ADM), 'validation', 'короткий пароль');
     errIs(call('adminUserSave', { create: true, login: 'Test New', name: 'x', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'validation', 'логін з пробілом');
-    ok(call('adminUserSave', { create: true, login: 'test_new', name: 'Тест Новий', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'додати людину');
-    errIs(call('adminUserSave', { create: true, login: 'test_new', name: 'Ще', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'validation', 'логін зайнятий');
-    var li = login_({ login: 'test_new', password: 'Tmp-pass-1234' });
+    ok(call('adminUserSave', { create: true, login: NEW, name: 'Тест Новий', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'додати людину');
+    errIs(call('adminUserSave', { create: true, login: NEW, name: 'Ще', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'validation', 'логін зайнятий');
+    var li = login_({ login: NEW, password: 'Tmp-pass-1234' });
     assert_(li.must_change === true && !li.board, 'тимчасовий пароль: must_change, без даних');
     var blocked = handleInner_({ action: 'getBoard', token: li.token });
     assert_(!blocked.ok && blocked.error === 'must_change', 'до зміни пароля інші дії закриті: ' + JSON.stringify(blocked));
@@ -801,9 +907,9 @@ function testAdminBody_() {
     ok(call('changePassword', { password: 'New-pass-5678' }, sNew), 'змінити пароль');
     var after = handleInner_({ action: 'me', token: li.token });
     assert_(after.ok && after.data.must_change === false, 'після зміни сесія звичайна');
-    assert_(!login_({ login: 'test_new', password: 'New-pass-5678', with_board: false }).must_change, 'новий пароль — без must_change');
-    ok(call('adminUserPassword', { login: 'test_new', password: 'Reset-pass-999' }, ADM), 'новий тимчасовий пароль');
-    assert_(login_({ login: 'test_new', password: 'Reset-pass-999', with_board: false }).must_change === true, 'знову must_change');
+    assert_(!login_({ login: NEW, password: 'New-pass-5678', with_board: false }).must_change, 'новий пароль — без must_change');
+    ok(call('adminUserPassword', { login: NEW, password: 'Reset-pass-999' }, ADM), 'новий тимчасовий пароль');
+    assert_(login_({ login: NEW, password: 'Reset-pass-999', with_board: false }).must_change === true, 'знову must_change');
 
     // 5. Lists: add, rename with history, disable, «Інше» → item
     var t1 = TEST_ITEM_PREFIX + 'тип А', t1b = TEST_ITEM_PREFIX + 'тип Б';
@@ -838,7 +944,7 @@ function testAdminBody_() {
     errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: iso(Date.parse(s2.started_at) + 1000) }), 'validation', 'накладання на наступний етап', 'Накладається на етап 2');
     errIs(fix({ kind: 'stage', id: s2.id, started_at: iso(Date.parse(s1.started_at) - 1000), ended_at: s2.ended_at }), 'validation', 'накладання на попередній етап', 'Накладається на етап 1');
     errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.ended_at, ended_at: s1.started_at }), 'validation', 'кінець раніше за початок', 'Кінець має бути пізніше');
-    errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: iso(Date.now() + 3600000) }), 'validation', 'майбутнє', 'майбутньому');
+    errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: iso(nowMs_() + 3600000) }), 'validation', 'майбутнє', 'майбутньому');
     errIs(fix({ kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: s1.ended_at, reason: '' }), 'validation', 'без причини', 'причину');
     errIs(fix({ kind: 'stage', id: s1.id, started_at: iso(Date.parse(s1.started_at) - 3600000), ended_at: s1.ended_at }, WRK), 'forbidden', 'worker не виправляє');
     var earlier = iso(Date.parse(s1.started_at) - 3600000);
@@ -864,7 +970,7 @@ function testAdminBody_() {
     errIs(call('adminFixTime', { order_key: K2, kind: 'pause', id: p1.id, started_at: iso(Date.parse(v2.stages[0].started_at) - 60000), ended_at: p1.ended_at, reason: 'тест' }, ADM), 'validation', 'пауза до початку етапу', 'під час етапу');
 
     // Open stage given an end: choose what next
-    var openEnd = iso(Date.now() - 1000);
+    var openEnd = iso(nowMs_() - 1000);
     var st0 = v2.stages[0];
     errIs(call('adminFixTime', { order_key: K2, kind: 'stage', id: st0.id, started_at: st0.started_at, ended_at: openEnd, reason: 'тест' }, ADM), 'validation', 'відкритий етап без вибору', 'оберіть, що далі');
     var done = ok(call('adminFixTime', { order_key: K2, kind: 'stage', id: st0.id, started_at: st0.started_at, ended_at: openEnd, then: 'finish', reason: 'забув завершити' }, ADM), 'завершити через виправлення');
@@ -894,6 +1000,6 @@ function testAdminBody_() {
   } finally {
     TEST_MODE_ = false;
     TEST_JOURNAL_ = null;
-    cleanup();
+    cleanup(false);
   }
 }

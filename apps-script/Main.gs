@@ -142,7 +142,7 @@ function enterBenchMode_(session) {
 
 /** Прибирає тестові рядки TEST/… після заміру. */
 function apiBenchCleanup_() {
-  cleanupTestData();
+  cleanupTestOrders_();
   return { cleaned: true };
 }
 
@@ -158,5 +158,6 @@ function onOpen() {
     .addSeparator()
     .addItem('Перевірити журнали', 'testJournal')
     .addItem('Налаштувати аркуші (setup)', 'setup')
+    .addItem('Прибрати тестові дані', 'cleanupTestData')
     .addToUi();
 }
