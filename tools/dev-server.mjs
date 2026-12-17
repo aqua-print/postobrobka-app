@@ -150,6 +150,13 @@ http.createServer((req, res) => {
     res.writeHead(200); res.end(m);
     return;
   }
+  // Shift of the server clock for checks («оновлено HH:MM» changes): /__dev/clock?min=7 (0 — back).
+  if (url.pathname === '/__dev/clock') {
+    const min = Number(url.searchParams.get('min')) || 0;
+    g(`nowIso_ = function () { return new Date(Date.now() + ${min * 60000}).toISOString().replace(/\\.\\d{3}Z$/, 'Z'); }`);
+    res.writeHead(200); res.end(String(min));
+    return;
+  }
   // Затримка відповіді сервера: /__dev/delay?ms=3000. Журнал викликів: /__dev/calls (і ?reset=1).
   if (url.pathname === '/__dev/delay') { delayMs = Number(url.searchParams.get('ms')) || 0; res.writeHead(200); res.end(String(delayMs)); return; }
   if (url.pathname === '/__dev/calls') {

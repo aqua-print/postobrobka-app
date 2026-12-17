@@ -251,7 +251,8 @@ await step('Помилка сервера: відкат, повідомленн�
   await clickText('#sheet [data-pick]', 'Поклейка плівки');
   await click('#sheet [data-ok]');
   await waitFor(`!document.getElementById('msg-banner').hidden`, 'повідомлення');
-  assert((await text('#msg-banner-text')).includes('Етап уже змінено'), await text('#msg-banner-text'));
+  assert((await text('#msg-banner-text')) === 'Стан змінився на іншому пристрої. Екран оновлено.', await text('#msg-banner-text'));
+  assert(await ev(`document.getElementById('net-banner').hidden`), 'без «дію не збережено»');
   await waitFor(`document.querySelector('.timer-box__stage').textContent.indexOf('Ручна обрізка')>=0`, 'показано етап з іншої вкладки');
   await click('#msg-close');
 });
@@ -273,6 +274,57 @@ await step('Після перезавантаження: одразу з пам\
   const c = (await calls(true)).filter((a) => a !== 'perf.log');
   assert(c.join(',') === 'getBoard', 'один виклик при відкритті: ' + c.join(','));
   await setDelay(400);
+});
+
+const refreshNow = () => ev(`document.dispatchEvent(new Event('visibilitychange')); true`);
+const staleShown = `!document.getElementById('topbar-stale').hidden`;
+
+await step('Фонове оновлення без зв\'язку, мережа піднялась за 2 с: тихий повтор, жодних стрічок', async () => {
+  await waitFor(boardIdle, 'спокій');
+  await calls(true);
+  await fetch(BASE + '/__dev/offline?on=1');
+  await refreshNow();
+  await sleep(2000);
+  await fetch(BASE + '/__dev/offline?on=0');
+  await waitFor(`${boardIdle}`, 'оновлено', 12000);
+  assert(await ev(`document.getElementById('net-banner').hidden && document.getElementById('msg-banner').hidden`), 'без червоної стрічки');
+  assert(!(await ev(staleShown)), 'без «застарілі»');
+  const c = (await calls(true)).filter((a) => a === 'getBoard').length;
+  assert(c >= 1, 'повтор дійшов до сервера: ' + c);
+});
+
+await step('Фонове оновлення без зв\'язку довго → тихе «дані можуть бути застарілі», не «дію не збережено»', async () => {
+  await fetch(BASE + '/__dev/offline?on=1');
+  await refreshNow();
+  await waitFor(staleShown, '«дані можуть бути застарілі»', 15000);
+  assert((await text('#topbar-stale')) === 'Немає зв\'язку, дані можуть бути застарілі', await text('#topbar-stale'));
+  assert(await ev(`document.getElementById('net-banner').hidden`), 'червоної стрічки немає');
+  await fetch(BASE + '/__dev/offline?on=0');
+  await refreshNow();
+  await waitFor(`!(${staleShown})`, 'напис зник після успішного оновлення', 8000);
+});
+
+await step('Автооновлення раз на 30 с, «оновлено HH:MM» змінюється при кожному оновленні', async () => {
+  await waitFor(boardIdle, 'спокій');
+  const before = await text('#topbar-sub');
+  await fetch(BASE + '/__dev/clock?min=7');
+  await calls(true);
+  const t0 = Date.now();
+  await waitFor(`document.getElementById('topbar-sub').textContent !== ${JSON.stringify(before)}`, 'новий час у шапці', 36000);
+  const waited = Date.now() - t0;
+  await fetch(BASE + '/__dev/clock?min=0');
+  assert((await calls(true)).includes('getBoard'), 'було автооновлення');
+  assert(waited <= 32000, 'інтервал ≤ 30 с: ' + waited);
+  await calls(true);
+  await refreshNow();
+  await waitFor(`${boardIdle}`, 'годинник назад');
+  await sleep(200);
+  await waitFor(`${boardIdle}`, 'годинник назад');
+  assert((await calls(true)).includes('getBoard'), 'оновлено з правильним часом');
+});
+
+await step('Дата здачі всюди «ДД.ММ», без року', async () => {
+  assert(!/\d\d\.\d\d\.\d{2,4}/.test(await text('#board')), 'знайдено дату з роком: ' + ((await text('#board')).match(/\d\d\.\d\d\.\d{2,4}/) || [])[0]);
 });
 
 await step('Стрічка «Додайте журнал за …» і новий журнал з меню: помилки, перевірка, підтвердження', async () => {

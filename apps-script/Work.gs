@@ -76,6 +76,7 @@ function orderView_(o, stages, pauses, now, warnSec) {
   return {
     order_key: o.order_key, month: o.month, number: o.number, client: o.client, item: o.item,
     description: o.description, manager: o.manager, accepted_date: o.accepted_date, deadline: o.deadline,
+    deadline_iso: parseDeadline_(o.deadline, o.month),
     state: o.state, journal_closed: bool_(o.journal_closed), started_at: o.started_at, finished_at: o.finished_at,
     worker: o.worker, stages_count: stages.length, work_sec: work, wait_sec: wait,
     stage: open ? {

@@ -4,7 +4,9 @@
 
   var THEME_KEY = 'postobrobka_theme';
   var USER_KEY = 'postobrobka_user';
-  var POLL_MS = 60000;
+  var POLL_MS = 30000;          // auto refresh while the tab is visible
+  var BG_RETRIES = 3, BG_RETRY_MS = 3000; // background refresh: quiet retries (e.g. network not up yet after unlock)
+  var LOAD_STUCK_MS = 45000;    // a load that never settled must not block refreshes forever
 
   var S = {
     board: null,
@@ -190,6 +192,7 @@
     }
     var sig = boardSig(b);
     if (!cached) {
+      S.stale = false;
       S.serverOffset = Date.parse(b.serverTime) - Date.now();
       Api.saveBoard(b, Date.now());
     }
@@ -206,19 +209,38 @@
     render();
   }
 
+  /**
+   * Refresh of the screen (not a user action). A network failure is retried quietly
+   * (BG_RETRIES times, BG_RETRY_MS apart: right after unlocking a phone the network is often not up yet);
+   * if it still fails — only a quiet note «дані можуть бути застарілі», never «дію не збережено».
+   */
   function loadBoard(refresh, btn, promise) {
-    if (S.loading || S.pending) return Promise.resolve();
+    if (S.pending) return Promise.resolve();
+    if (S.loading && Date.now() - S.loadingSince < LOAD_STUCK_MS) return Promise.resolve();
     S.loading = true;
+    S.loadingSince = Date.now();
     setLoading(btn, true);
     $('btn-refresh').classList.add('is-loading');
-    var epoch = S.epoch;
-    return (promise || Api.call('getBoard', refresh ? { refresh: true } : {})).then(function (b) {
+    var epoch = S.epoch, attempt = 0;
+    function once() {
+      var p = promise || Api.call('getBoard', refresh ? { refresh: true } : {});
+      promise = null; // a retry asks the server again
+      return p.catch(function (e) {
+        if (e.code !== 'network' || ++attempt >= BG_RETRIES || epoch !== S.epoch) throw e;
+        return new Promise(function (r) { setTimeout(r, BG_RETRY_MS); }).then(function () {
+          if (epoch !== S.epoch) throw e;
+          return once();
+        });
+      });
+    }
+    return once().then(function (b) {
       if (epoch !== S.epoch) return; // за цей час була дія або вихід — ця відповідь застаріла
+      S.stale = false;
       setBoard(b);
-      hideNetError();
     }).catch(function (e) {
       if (epoch !== S.epoch) return;
-      handleError(e, { retry: function () { return loadBoard(refresh); } });
+      if (e.code === 'network') { S.stale = true; paintSub(); return; }
+      handleError(e, {});
     }).then(function () {
       S.loading = false;
       setLoading(btn, false);
@@ -295,6 +317,12 @@
       if (last) setBoard(last);
       else if (before.board) { S.board = before.board; S.receivedAt = before.receivedAt; S.sig = before.sig; render(); }
       if (e.code === 'busy' && opts.onBusy) { loadBoard(false).then(function () { opts.onBusy(e); }); return; }
+      if (e.code === 'bad_state') {
+        // Changed on another device / tab: say so and show the real state right away.
+        showMsg('Стан змінився на іншому пристрої. Екран оновлено.', 'warn');
+        loadBoard(false);
+        return;
+      }
       handleError(e, {
         retry: function () { runSteps(steps, opts); }
       });
@@ -407,6 +435,7 @@
     var u = S.user || {};
     var t = S.board ? ' · оновлено ' + hhmm(S.board.serverTime) : '';
     $('topbar-sub').textContent = (u.name || '') + t;
+    $('topbar-stale').hidden = !S.stale;
   }
 
   function badgesHtml(o) {
@@ -416,9 +445,14 @@
     return out.length ? '<div class="badges">' + out.join('') + '</div>' : '';
   }
 
+  /** «16.12.2026», «16.12.26», «16.12» → «16.12»; other text as is. */
+  function shortDate(t) {
+    var m = String(t).trim().match(/^(\d{1,2})[.\/](\d{1,2})(?:[.\/]\d{2,4})?$/);
+    return m ? ('0' + m[1]).slice(-2) + '.' + ('0' + m[2]).slice(-2) : String(t).trim();
+  }
   function dueText(o) {
     if (o.deadline_iso) return 'здача ' + ddmm(o.deadline_iso);
-    return o.deadline ? 'здача ' + o.deadline : '';
+    return o.deadline ? 'здача ' + shortDate(o.deadline) : '';
   }
 
   function renderActive() {
