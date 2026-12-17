@@ -19,7 +19,7 @@ var DEMO_MONTH = '2026-12';
 var DEMO_FIRST = 901;
 var DEMO_COUNT = 25;          // finished orders of 1–16 December (Д901…Д925)
 var DEMO_LIVE_FIRST = 926;     // orders «now»: in progress, paused, finished in the last days (Д926…Д937)
-var DEMO_LIVE_COUNT = 12;
+var DEMO_LIVE_COUNT = 14;
 var DEMO_SHEETS = ['Progress', 'Pauses', 'Stages', 'Orders'];
 
 function isDemoRow_(sheetName, r) {
@@ -326,6 +326,8 @@ function demoRealWorkers_() {
 }
 
 var DEMO_WORKER_NAMES = ['Демо-працівник 1', 'Демо-працівник 2'];
+/** Invented workers of the live demo: «in progress» goes only to them, one order each (text only, no sign-in). */
+var DEMO_LIVE_WORKER_NAMES = DEMO_WORKER_NAMES.concat(['Демо-працівник 3', 'Демо-працівник 4', 'Демо-працівник 5']);
 
 /**
  * Workers for the demo: the real ones; with fewer than two — plus «Демо-працівник 1/2», so that the demo
@@ -359,7 +361,7 @@ function buildDemoLiveRows_(workers, reasons, stageTypes, now) {
   function ago(min) { return new Date(anchorMs - min * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z'); }
   function ddmmyyyy(day) { return day.slice(8, 10) + '.' + day.slice(5, 7) + '.' + day.slice(0, 4); }
   function reason(name) { return reasons.indexOf(name) >= 0 ? name : (reasons[0] || name); }
-  var demoW = DEMO_WORKER_NAMES.map(function (nm, i) { return { login: DEMO_PREFIX + (i + 1), name: nm, demo: true }; });
+  var demoW = DEMO_LIVE_WORKER_NAMES.map(function (nm, i) { return { login: DEMO_PREFIX + (i + 1), name: nm, demo: true }; });
   var realW = workers.filter(function (w) { return !w.demo; });
   var W1 = demoW[0], W2 = demoW[1], R = realW[0] || W1;
   var n = DEMO_LIVE_FIRST;
@@ -401,27 +403,37 @@ function buildDemoLiveRows_(workers, reasons, stageTypes, now) {
   // their real «Почати» (one active order per person) or break that rule in the data.
   var free = demoW.slice();
   var active = [
-    { what: '№3/№11 частково 35/120, прострочене', make: function (w) {
+    { num: 926, what: '№3/№11 частково 35/120, прострочене', make: function (w) {
       order({ client: 'АТБ (демо)', item: 'цінники, 120 шт', state: 'in_progress', by: w, who: w, deadline: ddmmyyyy(workDayBack(2)),
         stages: [['Поклейка плівки', ago(185), ago(70)], ['Ручна обрізка', ago(70), '']],
         marks: [[10, 120, ago(160)], [15, 120, ago(95)], [10, 120, ago(20)]] });
     } },
-    { what: '№5 усе готово 25/25, ще не завершене', make: function (w) {
+    { num: 927, what: '№5 усе готово 25/25, ще не завершене', make: function (w) {
       order({ client: 'Нова пошта (демо)', item: 'таблички, 25 шт', state: 'in_progress', by: w, who: w,
         stages: [['Поклейка плівки', ago(150), ago(60)], ['Ручна обрізка', ago(60), '']],
         marks: [[10, 25, ago(80)], [15, 25, ago(8)]] });
     } },
-    { what: '№4 майже готово 38/40', make: function (w) {
+    { num: 928, what: '№4 майже готово 38/40', make: function (w) {
       order({ client: 'Сільпо (демо)', item: 'наклейки, 40 шт', state: 'in_progress', by: w, who: w,
         stages: [['Поклейка плівки', ago(130), '']],
         marks: [[20, 40, ago(90)], [18, 40, ago(25)]] });
+    } },
+    { num: 938, what: '№1 в роботі без кількості', make: function (w) {
+      order({ client: 'Кав\'ярня «Зерно» (демо)', item: 'вивіска', state: 'in_progress', by: w, who: w,
+        stages: [['Нарізання конструкції', ago(75), '']] });
+    } },
+    { num: 939, what: '№2 в роботі 0/Y', make: function (w) {
+      order({ client: 'ТОВ «Будмайстер» (демо)', item: 'таблички, 60 шт', state: 'in_progress', by: w, who: w,
+        stages: [['Поклейка плівки', ago(40), '']],
+        marks: [[0, 60, ago(35), null, 'кількість задано, ще нічого не готово']] });
     } }
   ];
   active.forEach(function (a, i) {
+    n = a.num;
     if (free[i]) a.make(free[i]);
-    else out.skipped.push(a.what + ' — «в роботі» в однієї людини лише одне замовлення, а вигаданих працівників двоє');
+    else out.skipped.push(a.what + ' — «в роботі» в однієї людини лише одне замовлення, а вигаданих працівників ' + free.length);
   });
-  n = DEMO_LIVE_FIRST + 3; // fixed numbers from here on, whatever was skipped above
+  n = DEMO_LIVE_FIRST + 3; // the paused and finished ones: Д929…Д937
 
   // --- Paused (a person may have any number of paused orders) ---
   order({ client: 'Аптека «Здоров\'я» (демо)', item: 'стенди, 50 шт', state: 'paused', by: W1, who: W1,              // №6
@@ -503,7 +515,8 @@ function seedDemoData() {
     SpreadsheetApp.flush();
     assertNonDemoUntouched_(before, 'seedDemoData');
     return { removed: removed, Orders: rows.orders.length, Stages: rows.stages.length, Pauses: rows.pauses.length, Progress: rows.progress.length,
-      workers: workers.map(function (w) { return w.name; }), skipped: live.skipped, live: live.orders.length };
+      workers: workers.map(function (w) { return w.name; }), skipped: live.skipped, live: live.orders.length,
+      liveStates: ['in_progress', 'paused', 'done'].map(function (st) { return live.orders.filter(function (o) { return o.state === st; }).length; }) };
   });
   var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses + ', Progress: ' + res.Progress +
     (res.removed.Orders ? ' (старі демо прибрано: ' + res.removed.Orders + ' замовлень)' : '') +
@@ -511,7 +524,8 @@ function seedDemoData() {
   Logger.log('seedDemoData: додано — ' + text);
   demoAlert_('Демо-дані додано', 'Додано ' + DEMO_COUNT + ' завершених замовлень 2026-12/Д' + DEMO_FIRST + '…Д' + (DEMO_FIRST + DEMO_COUNT - 1) +
     ' за 1–16 грудня і ' + res.live + ' «живих» Д' + DEMO_LIVE_FIRST + '…Д' + (DEMO_LIVE_FIRST + DEMO_LIVE_COUNT - 1) +
-    ' (в роботі, на паузі, завершені за останні дні).\n' + text +
+    ': в роботі — ' + res.liveStates[0] + ' (по одному в Демо-працівників 1–5: без кількості, 0/Y, 35/120 прострочене, 38/40, 25/25), ' +
+    'на паузі — ' + res.liveStates[1] + ', завершені за останні дні — ' + res.liveStates[2] + '.\n' + text +
     (res.skipped.length ? '\n\nНе додано (правило «одне активне замовлення на людину»): ' + res.skipped.join('; ') + '.' : '') +
     '\n\nУ застосунку працівника демо не видно. На дашборді буде жовта стрічка «Показано демо-дані». Видалити: Постобробка → Видалити демо-дані.');
   return res;

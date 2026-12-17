@@ -1003,8 +1003,8 @@ function testDemoBody_() {
     var res = seedDemoData();
     var TOTAL = DEMO_COUNT + res.live;
     assertEq_(res.Orders, TOTAL, 'демо: замовлень');
-    assertEq_(res.live, 11, 'живих демо-замовлень');
-    assert_(res.skipped.length === 1 && res.skipped[0].indexOf('38/40') >= 0, 'пропущено лише «майже готово» в роботі: ' + JSON.stringify(res.skipped));
+    assertEq_(res.live, DEMO_LIVE_COUNT, 'живих демо-замовлень');
+    assertEq_(res.skipped.length, 0, 'нічого не пропущено: ' + JSON.stringify(res.skipped));
     var db = db_();
     function classic(r) { return Number(String(r.order_key).split('/Д')[1]) < DEMO_LIVE_FIRST; }
     var allDemo = db.t('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); });
@@ -1052,7 +1052,7 @@ function testDemoBody_() {
     assert_(st.ok && st.data.demo === true && st.data.kpi.donePeriod >= DEMO_COUNT, 'getStats: demo і завершені');
     var now = dispatch_('getStats', { from: kyivDay_(nowIso_()), to: kyivDay_(nowIso_()) }, { login: 'test_m', name: 'Тест', role: 'manager' });
     var cur = now.data.current.items.filter(function (i) { return /^2026-12\/Д9(2[6-9]|3\d)$/.test(i.order_key); });
-    assertEq_(cur.length, 6, '«Зараз у роботі»: 2 в роботі + 4 на паузі');
+    assertEq_(cur.length, 9, '«Зараз у роботі»: 5 в роботі + 4 на паузі');
     assert_(cur.some(function (i) { return i.qty_total === 120 && i.qty_done === 35; }) && cur.some(function (i) { return i.qty_done === 25 && i.qty_total === 25; }) &&
       cur.some(function (i) { return !i.qty_total; }), '«Зараз у роботі»: 35/120, 25/25 і без кількості');
     assert_(now.data.current.overdue >= 1, '«Зараз у роботі»: є прострочене');
@@ -1095,7 +1095,9 @@ function testDemoLive_(db, live) {
   // One active order per person: the demo ones go only to the invented workers, one each, and none to a real person.
   var act = db.t('Orders').rows.filter(function (o) { return o.state === 'in_progress'; });
   var demoAct = act.filter(function (o) { return isDemoRow_('Orders', o); });
-  assertEq_(demoAct.length, 2, 'демо «в роботі»');
+  assertEq_(demoAct.length, 5, 'демо «в роботі»');
+  var who = demoAct.map(function (o) { return o.worker; }).sort();
+  assertEq_(who.join(','), DEMO_LIVE_WORKER_NAMES.slice().sort().join(','), 'в роботі — Демо-працівники 1–5, по одному');
   demoAct.forEach(function (o) {
     assert_(o.current_worker_login.indexOf(DEMO_PREFIX) === 0, 'в роботі лише у вигаданого працівника: ' + o.number);
     assertEq_(act.filter(function (x) { return x.current_worker_login === o.current_worker_login; }).length, 1, 'одне активне на людину: ' + o.current_worker_login);
@@ -1103,6 +1105,10 @@ function testDemoLive_(db, live) {
   var a = O(926), b = O(927);
   assert_(q(a).done === 35 && q(a).total === 120 && rows('Progress', a.order_key).length >= 3 && parseDeadline_(a.deadline, a.month) < kyivDay_(nowS), '№3/№11: 35/120, кілька відміток, прострочене');
   assert_(q(b).done === 25 && q(b).total === 25 && b.state === 'in_progress', '№5: 25/25 ще в роботі');
+  var c = O(928), e1 = O(938), e2 = O(939);
+  assert_(c.state === 'in_progress' && q(c).done === 38 && q(c).total === 40, '№4: 38/40 в роботі');
+  assert_(e1.state === 'in_progress' && !rows('Progress', e1.order_key).length, '№1: в роботі без кількості');
+  assert_(e2.state === 'in_progress' && q(e2).total === 60 && q(e2).done === 0, '№2: в роботі 0/60');
   var p6 = O(929), p7 = O(930), p8 = O(931), p12 = O(932);
   assert_(p6.state === 'paused' && q(p6).done === 20 && q(p6).total === 50 && openPause(p6).reason === 'Сохне клей', '№6: на паузі 20/50, «Сохне клей»');
   assert_(p7.state === 'paused' && !q(p7).total && openPause(p7).reason === 'Чекаємо матеріал', '№7: на паузі без кількості');
