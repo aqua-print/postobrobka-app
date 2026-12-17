@@ -432,6 +432,21 @@ function testStatsBody_() {
     stage(952, 1, 'Поклейка плівки', '', '2026-11-30T21:00:00Z', '2026-11-30T22:30:00Z', 5400);
     // Д953: on pause now
     order(953, 'paused', '2026-11-20T08:00:00Z', '', 0, 0, 1);
+    stage(953, 1, 'Ручна обрізка', '', '2026-11-20T08:00:00Z', '', '');
+    appendRow_(PA, { pause_id: 'p953', order_key: 'TEST/Д953', run_id: 'r953', stage_id: 's953-1', reason: 'Чекаємо матеріал', custom_reason: '',
+      started_at: '2026-11-20T08:30:00Z', ended_at: '', duration_sec: '', worker: 'Тест', resumed_by: '' });
+    // Д954: in progress now
+    var o954 = order(954, 'in_progress', '2026-11-20T09:00:00Z', '', 0, 0, 1);
+    stage(954, 1, OTHER, 'Пакування', '2026-11-20T09:00:00Z', '', '');
+    o954.current_worker_login = 'test_w';
+    // Journal (test): Д955 overdue and not started, Д956 without a date, Д957 closed in the journal, Д953/Д954 started.
+    function jrow(n, deadlineIso, status) {
+      return { key: 'TEST/Д' + n, month: 'TEST', number: 'Д' + n, client: 'Журнал ' + n, item: 'виріб ' + n, description: '', manager: '',
+        accepted: '', deadline: deadlineIso ? deadlineIso.slice(8, 10) + '.' + deadlineIso.slice(5, 7) : '', deadline_iso: deadlineIso, notes: '', status: status || 'active' };
+    }
+    TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST', error: null };
+    [jrow(953, '2020-01-02'), jrow(954, '2099-01-01'), jrow(955, '2020-01-01'), jrow(956, ''), jrow(957, '2020-01-01', 'done'), jrow(958, '2099-02-01')]
+      .forEach(function (j) { TEST_JOURNAL_.orders[j.key] = j; });
 
     var errIs = function (r, code, what) { assert_(!r.ok && r.error === code, what + ': ' + JSON.stringify(r)); };
     errIs(dispatch_('getStats', { from: '2026-11-01', to: '2026-11-30' }, W), 'forbidden', 'працівник не бачить статистику');
@@ -442,7 +457,7 @@ function testStatsBody_() {
     var s = r.data;
     assertEq_(s.kpi.donePeriod, 2, 'завершено за листопад (Д952 — вже 1 грудня за Києвом)');
     assertEq_(s.kpi.paused, 1, 'на паузі');
-    assertEq_(s.kpi.inProgress, 0, 'в роботі');
+    assertEq_(s.kpi.inProgress, 1, 'в роботі (Д954)');
     assertEq_(s.kpi.avgWorkSec, 4800, 'середня робота');
     assertEq_(s.kpi.waitShare, 0.059, 'частка очікування 600 / 10200');
     assertEq_(s.byDay.length, 30, 'днів у листопаді');
@@ -465,8 +480,32 @@ function testStatsBody_() {
     assertEq_(day.kpi.weekOfPeriod.done + '/' + day.kpi.weekOfPeriod.days, '2/5', 'за тиждень 2 завершені за 5 робочих днів');
     assertEq_(day.kpi.dayAvgWeek, 0.4, 'у середньому за день тижня');
     assertEq_(typeof day.kpi.doneYesterday, 'number', 'є «вчора»');
+
+    // «Зараз у роботі»: the same for any period; not started = «Доступні» of the worker app.
+    var cur = s.current;
+    assert_(cur && !cur.error, 'блок «Зараз у роботі»: ' + JSON.stringify(cur).slice(0, 300));
+    assertEq_(JSON.stringify(day.current), JSON.stringify(cur), 'не залежить від періоду');
+    var mine = cur.items.filter(function (x) { return /^TEST\//.test(x.order_key); });
+    assertEq_(mine.map(function (x) { return x.number + ':' + x.state + ':' + (x.overdue ? '!' : ''); }).join(','),
+      'Д955:new:!,Д953:paused:!,Д954:in_progress:,Д958:new:,Д956:new:', 'прострочені вгорі, далі за датою здачі, без дати — в кінці');
+    var board = dispatch_('getBoard', {}, W).data;
+    assertEq_(cur.notStarted, board.available.length, 'не почато = «Доступні» в застосунку');
+    assertEq_(cur.total, cur.notStarted + cur.inProgress + cur.paused, 'разом = не почато + в роботі + на паузі');
+    assertEq_(cur.overdue, cur.items.filter(function (x) { return x.overdue; }).length, 'прострочено');
+    var p953 = mine[1], w954 = mine[2];
+    assertEq_(p953.pause + '|' + p953.worker + '|' + p953.pause_from, 'Чекаємо матеріал|Тест|2026-11-20T08:30:00Z', 'на паузі: причина, хто, з якого моменту чекає');
+    assertEq_(w954.worker + '|' + w954.stage + '|' + w954.stage_from, 'Тест|Пакування|2026-11-20T09:00:00Z', 'в роботі: хто, етап («Інше» — вписаний текст), з якого моменту йде');
+    assert_(!cur.items.some(function (x) { return /Д957$/.test(x.order_key); }), 'закрите в журналі — не показано');
+    // Journal cannot be read: the block says so, the rest of the dashboard works.
+    var origSafe = safeJournal_;
+    safeJournal_ = function () { return { orders: {}, currentMonth: 'TEST', error: 'Немає доступу до журналу' }; };
+    try {
+      var bad = dispatch_('getStats', { from: '2026-11-01', to: '2026-11-30' }, M);
+      assert_(bad.ok && bad.data.current.error === 'Не вдалося прочитати журнал' && bad.data.kpi.donePeriod === 2, 'журнал недоступний: ' + JSON.stringify(bad).slice(0, 300));
+    } finally { safeJournal_ = origSafe; }
     Logger.log('testStats: OK');
   } finally {
+    TEST_JOURNAL_ = null;
     cleanupTestOrders_();
     TEST_MODE_ = false;
   }

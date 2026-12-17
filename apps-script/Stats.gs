@@ -164,6 +164,7 @@ function apiGetStats_(req, session) {
     period: { from: from, to: to },
     today: today,
     demo: hasDemoRows_(orders), // demo rows (Demo.gs) exist: the dashboard shows a yellow strip
+    current: currentWork_(db, now, today), // «Зараз у роботі»: does not depend on the period
     kpi: {
       doneToday: done.filter(function (o) { return inRange_(o.finished_at, todayB); }).length,
       doneWeek: done.filter(function (o) { return inRange_(o.finished_at, weekB); }).length,
@@ -219,4 +220,91 @@ function timeline_(stages, pauses) {
   return out.sort(function (a, b) {
     return String(a.from).localeCompare(String(b.from)) || (a.kind === 'pause' ? 1 : -1);
   });
+}
+
+// ---------- «Зараз у роботі» (current state, not the period) ----------
+
+/**
+ * Orders accepted for work right now: the journal's «Прийнято в роботу» not started yet (the same list as
+ * «Доступні» in the worker app: journal from the cache, read only if the cache is empty) plus the orders in
+ * progress and paused in Orders. Demo rows are left out. A journal error does not break getStats: it comes back
+ * as error, and the block says so.
+ */
+function currentWork_(db, now, today) {
+  var journal;
+  try { journal = safeJournal_(false); } catch (e) { journal = { orders: {}, error: e && e.message ? e.message : String(e) }; }
+  if (journal.error) return { error: 'Не вдалося прочитати журнал', detail: String(journal.error).slice(0, 300) };
+
+  var warnSec = (Number(getSetting_('long_stage_warn_hours')) || 4) * 3600;
+  var stagesBy = groupByRun_(db.t('Stages').rows);
+  var pausesBy = groupByRun_(db.t('Pauses').rows);
+  var known = {}, items = [];
+  db.t('Orders').rows.forEach(function (o) { if (o.order_key) known[o.order_key] = true; });
+
+  Object.keys(known).forEach(function (key) {
+    if (!visibleKey_(key)) return;
+    var o = findOrder_(db, key);
+    if (o.state !== 'in_progress' && o.state !== 'paused') return;
+    if (isDemoRow_('Orders', o)) return;
+    var rk = runKey_(o);
+    var v = orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnSec);
+    var j = journal.orders[key];
+    var it = currentItem_(key, o.month, o.number, o.client, o.item, j ? j.deadline : o.deadline,
+      (j && j.deadline_iso) || v.deadline_iso, o.state, today);
+    if (o.state === 'in_progress' && v.stage) {
+      it.worker = v.stage.worker || o.worker;
+      it.stage = v.stage.name;
+      // The moment from which the stage's work runs without breaks (start + its earlier pauses): stable between
+      // requests, so an unchanged answer does not redraw the dashboard; the page counts the time itself.
+      it.stage_from = isoMinusSec_(now, v.stage.work_sec);
+    } else if (o.state === 'in_progress') {
+      it.worker = o.worker;
+    }
+    if (o.state === 'paused') {
+      it.worker = v.pause ? v.pause.worker : o.worker;
+      it.pause = v.pause ? v.pause.name : '';
+      it.pause_from = v.pause ? v.pause.started_at : '';
+      it.stage = v.stage ? v.stage.name : '';
+    }
+    items.push(it);
+  });
+
+  Object.keys(journal.orders).forEach(function (k) {
+    var j = journal.orders[k];
+    if (j.status !== 'active' || known[k] || !visibleKey_(k)) return;
+    items.push(currentItem_(k, j.month, j.number, j.client, j.item, j.deadline, j.deadline_iso, 'new', today));
+  });
+
+  items.sort(function (a, b) {
+    if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
+    if (a.deadline_iso !== b.deadline_iso) {
+      if (!a.deadline_iso) return 1;
+      if (!b.deadline_iso) return -1;
+      return a.deadline_iso < b.deadline_iso ? -1 : 1;
+    }
+    return String(a.month).localeCompare(String(b.month)) || numberSortKey_(a.number) - numberSortKey_(b.number);
+  });
+  var count = function (st) { return items.filter(function (x) { return x.state === st; }).length; };
+  return {
+    error: null,
+    total: items.length,
+    notStarted: count('new'),
+    inProgress: count('in_progress'),
+    paused: count('paused'),
+    overdue: items.filter(function (x) { return x.overdue; }).length,
+    items: items
+  };
+}
+
+function isoMinusSec_(iso, sec) {
+  return new Date(Date.parse(iso) - (Number(sec) || 0) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function currentItem_(key, month, number, client, item, deadline, deadlineIso, state, today) {
+  deadlineIso = str_(deadlineIso);
+  return {
+    order_key: key, month: str_(month), number: str_(number), client: str_(client), item: str_(item),
+    deadline: str_(deadline), deadline_iso: deadlineIso, state: state,
+    overdue: !!deadlineIso && deadlineIso < today
+  };
 }

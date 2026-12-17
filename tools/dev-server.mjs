@@ -150,6 +150,20 @@ http.createServer((req, res) => {
     res.writeHead(200); res.end(m);
     return;
   }
+  // Extra «Прийнято в роботу» rows in the December journal for checks: /__dev/journal-extra?n=12 (0 — remove them). Numbers Д7xx.
+  if (url.pathname === '/__dev/journal-extra') {
+    const n = Math.min(50, Number(url.searchParams.get('n')) || 0);
+    const sheet = dec.getSheets().find((x) => x.getName().trim() === 'Поточка');
+    sheet.data = sheet.data.filter((r) => !/^Д7\d\d$/.test(String(r[0])));
+    for (let i = 0; i < n; i++) {
+      const day = 1 + (i * 3) % 28;
+      sheet.data.push(['Д' + (700 + i), 'Оля', 'Перевірка ' + i, '01.12.2026', 'виріб ' + i, '', 'Прийнято в роботу',
+        i % 5 === 4 ? '' : String(day).padStart(2, '0') + '.12', '', '', '', '', '']);
+    }
+    g(`CacheService.getScriptCache().remove(journalCacheKey_())`);
+    res.writeHead(200); res.end(String(n));
+    return;
+  }
   // Demo data for checks: /__dev/demo?on=1 — seedDemoData(), ?on=0 — clearDemoData().
   if (url.pathname === '/__dev/demo') {
     const r = g(url.searchParams.get('on') === '1' ? 'JSON.stringify(seedDemoData())' : 'JSON.stringify(clearDemoData())');
