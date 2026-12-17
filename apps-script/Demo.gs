@@ -1,0 +1,333 @@
+/**
+ * Demo.gs — demo data to show the dashboard: finished orders 2026-12/Д901…Д925 for 1–16 December 2026.
+ *
+ *  seedDemoData()  — menu «Постобробка → Додати демо-дані». Removes old demo rows first, then adds ~25 finished
+ *                    orders with stages (from the stage list, a few «Інше») and pauses (a few resumed by another
+ *                    worker), workers — real active users with the role worker.
+ *  clearDemoData() — menu «Постобробка → Видалити демо-дані». Deletes only demo rows and says how many.
+ *
+ * Every demo row in Orders, Stages, Pauses has run_id «demo-…» (stage_id / pause_id start with «demo-» too):
+ * that is the only mark clearDemoData() trusts. Both functions take a snapshot of all other rows before and
+ * after and stop if anything else changed (as the tests do).
+ * Only finished orders: nothing appears in the worker app (getBoard skips done orders; Д9xx are not in the journal).
+ * The same data every time: the random numbers come from a fixed seed.
+ */
+
+var DEMO_PREFIX = 'demo-';
+var DEMO_MONTH = '2026-12';
+var DEMO_FIRST = 901;
+var DEMO_COUNT = 25;
+var DEMO_SHEETS = ['Pauses', 'Stages', 'Orders'];
+
+function isDemoRow_(sheetName, r) {
+  if (DEMO_SHEETS.indexOf(sheetName) < 0) return false;
+  return String(r.run_id || '').indexOf(DEMO_PREFIX) === 0;
+}
+
+function demoKeys_() {
+  var keys = [];
+  for (var i = 0; i < DEMO_COUNT; i++) keys.push(DEMO_MONTH + '/Д' + (DEMO_FIRST + i));
+  return keys;
+}
+
+/** Are there demo rows? (the dashboard shows the yellow strip while they exist) */
+function hasDemoRows_(orders) {
+  return orders.some(function (o) { return isDemoRow_('Orders', o); });
+}
+
+/** Snapshot of every row that is NOT demo, in all guarded sheets (same check as the tests). */
+function snapshotNonDemo_() {
+  var snap = {};
+  GUARDED_SHEETS.forEach(function (name) {
+    var t = readTable_(name);
+    snap[name] = t.rows.filter(function (r) { return !isDemoRow_(name, r); }).map(function (r) {
+      return JSON.stringify(t.headers.map(function (h) { return h ? r[h] : ''; }));
+    });
+  });
+  return snap;
+}
+
+function assertNonDemoUntouched_(before, what) {
+  var after = snapshotNonDemo_();
+  GUARDED_SHEETS.forEach(function (name) {
+    var a = before[name], b = after[name];
+    var same = a.length === b.length && a.every(function (x, i) { return x === b[i]; });
+    if (!same) {
+      throw new Error(what + ' ЗМІНИВ СПРАВЖНІ ДАНІ: аркуш ' + name + ' (було ' + a.length + ' рядків, стало ' + b.length +
+        '). Відновіть аркуш через Файл → Історія версій.');
+    }
+  });
+}
+
+/**
+ * Deletes demo rows of a sheet in blocks of neighbouring rows; every block is read again right before
+ * deleting and must consist of demo rows only.
+ */
+function deleteDemoRows_(sheetName) {
+  var t = readTable_(sheetName);
+  var rows = t.rows.filter(function (r) { return isDemoRow_(sheetName, r); }).map(function (r) { return r._row; }).sort(function (a, b) { return a - b; });
+  var blocks = [];
+  rows.forEach(function (n) {
+    var last = blocks[blocks.length - 1];
+    if (last && last.start + last.count === n) last.count++; else blocks.push({ start: n, count: 1 });
+  });
+  var n = 0;
+  blocks.reverse().forEach(function (b) {
+    var vals = t.sheet.getRange(b.start, 1, b.count, t.headers.length).getValues();
+    vals.forEach(function (row, i) {
+      var obj = {};
+      t.headers.forEach(function (h, j) { if (h) obj[h] = normCell_(row[j]); });
+      if (!isDemoRow_(sheetName, obj)) throw new Error('Захист: рядок ' + (b.start + i) + ' аркуша ' + sheetName + ' не демо — видалення зупинено.');
+    });
+    if (b.count === 1) t.sheet.deleteRow(b.start); else t.sheet.deleteRows(b.start, b.count);
+    n += b.count;
+  });
+  return n;
+}
+
+/** Deletes demo rows only. Returns {Orders, Stages, Pauses}. */
+function clearDemoData() {
+  var res = withLock_(function () {
+    var before = snapshotNonDemo_();
+    var r = {};
+    DEMO_SHEETS.forEach(function (name) { r[name] = deleteDemoRows_(name); });
+    SpreadsheetApp.flush();
+    assertNonDemoUntouched_(before, 'clearDemoData');
+    return r;
+  });
+  var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses;
+  Logger.log('clearDemoData: видалено — ' + text + '. Справжні рядки не змінено.');
+  demoAlert_('Демо-дані видалено', 'Видалено — ' + text + '.\nСправжні рядки не змінено.');
+  return res;
+}
+
+function demoAlert_(title, text) {
+  try { SpreadsheetApp.getUi().alert(title, text, SpreadsheetApp.getUi().ButtonSet.OK); } catch (e) { /* run from the editor */ }
+}
+
+// ---------- Generation ----------
+
+/** Small fixed-seed generator: the demo is the same on every run. */
+function demoRandom_(seed) {
+  var s = seed >>> 0;
+  return function () {
+    s = (s + 0x6D2B79F5) >>> 0;
+    var t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Minutes for each stage type: [min, max]. «Інше» texts have their own. */
+var DEMO_STAGE_MIN = {
+  'Поклейка плівки': [30, 90], 'Поклейка бортів плівкою': [25, 70], 'Приклеювання бортів': [30, 80],
+  'Нарізання конструкції': [20, 60], 'Поклейка діодів': [40, 120], 'Ручна обрізка': [15, 60], 'Поклейка скотчу': [10, 30]
+};
+var DEMO_OTHER = [['Пакування', 10, 25], ['Шліфування країв', 20, 45], ['Пакування', 10, 20]];
+var DEMO_PAUSES = ['Сохне плівка', 'Сохне клей', 'Чекаємо матеріал', 'Чекаємо замовника'];
+
+/** Clients, items and the stage plan (stage types; «*» — an «Інше» stage). */
+var DEMO_ORDERS = [
+  ['Аптека «Подорожник»', 'світловий логотип', ['Нарізання конструкції', 'Приклеювання бортів', 'Поклейка діодів', 'Поклейка плівки', 'Ручна обрізка']],
+  ['Кав\'ярня «Зерно»', 'табличка з режимом роботи', ['Поклейка плівки', 'Ручна обрізка']],
+  ['Нова пошта, відділення 12', 'ролап 85×200', ['Поклейка плівки', 'Ручна обрізка', '*']],
+  ['ТОВ «Будмайстер»', 'стенд «Охорона праці»', ['Нарізання конструкції', 'Поклейка плівки', 'Ручна обрізка', 'Поклейка скотчу']],
+  ['Монобанк', 'наклейки на скло, 40 шт', ['Поклейка плівки', 'Ручна обрізка']],
+  ['Школа № 7', 'інформаційний стенд з кишенями', ['Нарізання конструкції', 'Поклейка плівки', 'Поклейка бортів плівкою', 'Поклейка скотчу']],
+  ['Салон «Віола»', 'світловий логотип', ['Нарізання конструкції', 'Приклеювання бортів', 'Поклейка діодів', 'Поклейка плівки', 'Поклейка бортів плівкою', 'Ручна обрізка']],
+  ['АТБ', 'таблички цін, 120 шт', ['Поклейка плівки', 'Ручна обрізка', 'Поклейка скотчу']],
+  ['Фітнес-клуб «Пульс»', 'ролап', ['Поклейка плівки', 'Ручна обрізка']],
+  ['ФОП Коваль', 'вивіска на фасад', ['Нарізання конструкції', 'Поклейка плівки', 'Ручна обрізка', '*']],
+  ['Ветклініка «Лапа»', 'табличка на двері', ['Поклейка плівки']],
+  ['Пекарня «Хлібна хата»', 'світловий логотип', ['Нарізання конструкції', 'Приклеювання бортів', 'Поклейка діодів', 'Поклейка плівки']],
+  ['Червоний Хрест', 'стенд з кишенями', ['Нарізання конструкції', 'Поклейка плівки', 'Поклейка скотчу']],
+  ['Стоматологія «Усмішка»', 'наклейки на вітрину', ['Поклейка плівки', 'Ручна обрізка']],
+  ['ЖЕК № 3', 'таблички з номерами будинків, 15 шт', ['Поклейка плівки', 'Ручна обрізка', 'Поклейка скотчу']],
+  ['Автосалон «Драйв»', 'ролапи, 2 шт', ['Поклейка плівки', 'Ручна обрізка', '*']],
+  ['Книгарня «Є»', 'світлова літера', ['Нарізання конструкції', 'Поклейка бортів плівкою', 'Поклейка діодів', 'Ручна обрізка']],
+  ['Квіти «Флора»', 'табличка', ['Поклейка плівки', 'Ручна обрізка']],
+  ['Ліцей № 2', 'стенд «Наші досягнення»', ['Нарізання конструкції', 'Поклейка плівки', 'Ручна обрізка', 'Поклейка скотчу']],
+  ['Ресторан «Тераса»', 'світловий логотип', ['Нарізання конструкції', 'Приклеювання бортів', 'Поклейка діодів', 'Поклейка плівки', 'Ручна обрізка']],
+  ['Нотаріус Петренко', 'табличка на фасад', ['Поклейка плівки', 'Ручна обрізка']],
+  ['Магазин «Сільпо»', 'наклейки на підлогу, 30 шт', ['Поклейка плівки', 'Ручна обрізка', 'Поклейка скотчу']],
+  ['Спортшкола', 'ролап', ['Поклейка плівки']],
+  ['Готель «Карпати»', 'стенд з планом евакуації', ['Нарізання конструкції', 'Поклейка плівки', 'Поклейка скотчу']],
+  ['Кафе «Смачно»', 'меню-борд', ['Нарізання конструкції', 'Поклейка плівки', 'Ручна обрізка', 'Поклейка бортів плівкою']]
+];
+
+/** Working days of 1–16 December 2026 (Mon–Fri). */
+function demoWorkDays_() {
+  var days = [];
+  for (var d = 1; d <= 16; d++) {
+    var wd = new Date(Date.UTC(2026, 11, d)).getUTCDay();
+    if (wd >= 1 && wd <= 5) days.push(d);
+  }
+  return days;
+}
+
+/** Kyiv time in December (UTC+2) → ISO. */
+function demoIso_(day, minutesFromMidnight) {
+  return new Date(Date.UTC(2026, 11, day, 0, 0) + (minutesFromMidnight - 120) * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Builds the rows (no writing). workers: [{name}]; stageTypes / reasons: names that exist in the lists.
+ * Returns { orders: [...], stages: [...], pauses: [...] } with plain field objects.
+ */
+function buildDemoRows_(workers, stageTypes, reasons) {
+  var rnd = demoRandom_(20261216);
+  function between(a, b) { return a + Math.floor(rnd() * (b - a + 1)); }
+  function pick(arr) { return arr[Math.floor(rnd() * arr.length)]; }
+  var days = demoWorkDays_();
+  // Finishing day for each order: 1–3 per working day, 25 in all, in order.
+  var perDay = days.map(function () { return 1; });
+  var left = DEMO_COUNT - days.length;
+  while (left > 0) { var i = Math.floor(rnd() * days.length); if (perDay[i] < 3) { perDay[i]++; left--; } }
+  var finishDay = [];
+  days.forEach(function (d, i) { for (var k = 0; k < perDay[i]; k++) finishDay.push(d); });
+
+  function dd(n) { return (n < 10 ? '0' : '') + n; }
+  var out = { orders: [], stages: [], pauses: [] };
+  var otherUsed = 0, handovers = 0;
+  var WORK_START = 9 * 60, WORK_END = 18 * 60;
+
+  DEMO_ORDERS.slice(0, DEMO_COUNT).forEach(function (spec, idx) {
+    var num = 'Д' + (DEMO_FIRST + idx);
+    var key = DEMO_MONTH + '/' + num;
+    var run = DEMO_PREFIX + num;
+    var worker = workers[idx % workers.length];
+    // Plan: stage list with durations; a pause in about every third order.
+    var plan = spec[2].map(function (t) {
+      if (t === '*') { var o = DEMO_OTHER[otherUsed++ % DEMO_OTHER.length]; return { type: OTHER, custom: o[0], min: between(o[1], o[2]) }; }
+      var type = stageTypes.indexOf(t) >= 0 ? t : stageTypes[0];
+      var r = DEMO_STAGE_MIN[t] || [20, 60];
+      return { type: type, custom: '', min: between(r[0], r[1]) };
+    });
+    var withPause = idx % 3 === 1;
+    var pauseAt = withPause ? between(0, plan.length - 1) : -1;
+    var pauseMin = withPause ? between(20, 180) : 0;
+    var handover = withPause && handovers < 2 && (idx === 4 || idx === 13);
+    if (handover) handovers++;
+
+    // Blocks of the day: a stage (with its pause, if any) never crosses 18:00 — it moves to the next working day.
+    // Work back from the planned finishing day: start there; if the order does not fit, start a day earlier.
+    var fIdx = days.indexOf(finishDay[idx]);
+    var sched = null;
+    for (var back = 0; back <= fIdx && !sched; back++) {
+      sched = scheduleDemo_(plan, pauseAt, pauseMin, days, fIdx - back, back ? WORK_START + between(0, 240) : null, between, WORK_START, WORK_END);
+    }
+    if (!sched) sched = scheduleDemo_(plan, -1, 0, days, 0, WORK_START, between, WORK_START, WORK_END); // never expected
+    var startDay = sched.startDay;
+
+    var seq = 0, stageWorker = worker;
+    sched.blocks.forEach(function (bk, i) {
+      var p = plan[i];
+      var sid = DEMO_PREFIX + Utilities.getUuid();
+      var stage = { stage_id: sid, order_key: key, run_id: run, seq: ++seq, stage_type: p.type, custom_text: p.custom,
+        started_at: demoIso_(bk.day, bk.start), ended_at: demoIso_(bk.day, bk.end), work_sec: '', worker: stageWorker.name, comment: '' };
+      out.stages.push(stage);
+      if (bk.pause) {
+        var resumer = handover ? workers[(idx + 1) % workers.length] : stageWorker;
+        out.pauses.push({ pause_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, stage_id: sid,
+          reason: pick(reasons), custom_reason: '', started_at: demoIso_(bk.day, bk.pause[0]), ended_at: demoIso_(bk.day, bk.pause[1]),
+          duration_sec: '', worker: stageWorker.name, resumed_by: resumer.name });
+        if (resumer !== stageWorker) {
+          // Another worker resumed: the first stage ends at the pause, the same stage type goes on for the new one.
+          stage.ended_at = demoIso_(bk.day, bk.pause[0]);
+          stageWorker = resumer;
+          out.stages.push({ stage_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, seq: ++seq, stage_type: p.type,
+            custom_text: p.custom, started_at: demoIso_(bk.day, bk.pause[1]), ended_at: demoIso_(bk.day, bk.end), work_sec: '',
+            worker: stageWorker.name, comment: '' });
+        }
+      }
+    });
+    var firstStart = out.stages.filter(function (x) { return x.run_id === run; })[0].started_at;
+    var lastEnd = out.stages.filter(function (x) { return x.run_id === run; }).pop().ended_at;
+    var fDay = sched.endDay;
+
+    out.orders.push({ order_key: key, month: DEMO_MONTH, number: num, client: spec[0], item: spec[1], description: 'демо',
+      manager: 'демо', accepted_date: dd(Math.max(1, startDay - 1)) + '.12.2026', deadline: dd(Math.min(31, fDay + 2)) + '.12.2026',
+      state: 'done', journal_closed: false, started_at: firstStart, finished_at: lastEnd, current_stage_id: '',
+      work_sec: 0, wait_sec: 0, stages_count: 0, worker: worker.name, current_worker_login: '', run_id: run });
+  });
+  return out;
+}
+
+/**
+ * Places the stages of one order from a start (day index, minute; null — computed so that the order ends near
+ * the end of that day). A stage block (work + its pause) moves to the next working day if it would cross 18:00.
+ * Returns { blocks: [{day, start, end, pause: [from, to] | null}], startDay, endDay } or null if it runs past the last day.
+ */
+function scheduleDemo_(plan, pauseAt, pauseMin, days, dayIdx, startMin, between, WORK_START, WORK_END) {
+  var gaps = plan.map(function () { return between(2, 10); });
+  if (startMin == null) {
+    var total = plan.reduce(function (s, p, i) { return s + p.min + gaps[i]; }, 0) + pauseMin;
+    startMin = Math.max(WORK_START, WORK_END - between(15, 120) - total);
+  }
+  var d = dayIdx, cur = startMin, blocks = [];
+  for (var i = 0; i < plan.length; i++) {
+    var len = plan[i].min + (i === pauseAt ? pauseMin : 0);
+    if (cur + len > WORK_END) { d++; cur = WORK_START + between(0, 20); }
+    if (d >= days.length || cur + len > WORK_END) return null;
+    var b = { day: days[d], start: cur, end: cur + len, pause: null };
+    if (i === pauseAt) {
+      var before = Math.max(5, Math.floor(plan[i].min / 2));
+      b.pause = [cur + before, cur + before + pauseMin];
+    }
+    blocks.push(b);
+    cur = b.end + gaps[i];
+  }
+  return { blocks: blocks, startDay: days[dayIdx], endDay: blocks[blocks.length - 1].day };
+}
+
+/** Menu «Постобробка → Додати демо-дані». */
+function seedDemoData() {
+  var res = withLock_(function () {
+    var workers = readTable_('Users').rows.filter(function (u) {
+      return str_(u.role) === 'worker' && bool_(u.active) && normLogin_(u.login).indexOf(TEST_USER_PREFIX) !== 0;
+    }).map(function (u) { return { login: normLogin_(u.login), name: str_(u.name) || normLogin_(u.login) }; });
+    if (!workers.length) throw new Error('У Users немає активних працівників (роль worker) — демо-даним нема на кого записати етапи.');
+
+    var keys = demoKeys_();
+    // Д901…Д925 must be free: no real rows with these keys, not in the journal.
+    var clash = readTable_('Orders').rows.filter(function (o) { return keys.indexOf(o.order_key) >= 0 && !isDemoRow_('Orders', o); });
+    if (clash.length) throw new Error('У Orders уже є справжні замовлення ' + clash.map(function (o) { return o.number; }).join(', ') + ' — демо не додано.');
+    try {
+      var j = getJournal_(false);
+      var inJournal = keys.filter(function (k) { return j.orders[k]; });
+      if (inJournal.length) throw { demoClash: inJournal };
+    } catch (e) {
+      if (e && e.demoClash) throw new Error('У журналі вже є ' + e.demoClash.join(', ') + ' — демо не додано.');
+      Logger.log('seedDemoData: журнал не прочитано (' + (e.message || e) + '), перевірено лише Orders.');
+    }
+
+    var before = snapshotNonDemo_();
+    var removed = {};
+    DEMO_SHEETS.forEach(function (name) { removed[name] = deleteDemoRows_(name); });
+
+    var stageTypes = readTable_('StageTypes').rows.filter(function (r) { return bool_(r.active) && str_(r.name) !== OTHER; }).map(function (r) { return str_(r.name); });
+    var reasons = readTable_('PauseReasons').rows.map(function (r) { return str_(r.name); });
+    var demoReasons = DEMO_PAUSES.filter(function (r) { return reasons.indexOf(r) >= 0; });
+    if (!demoReasons.length) demoReasons = reasons.filter(function (r) { return r !== OTHER; }).slice(0, 4);
+    var rows = buildDemoRows_(workers, stageTypes.length ? stageTypes : DEFAULT_STAGE_TYPES, demoReasons.length ? demoReasons : DEFAULT_PAUSE_REASONS);
+
+    var db = db_();
+    rows.orders.forEach(function (o) { appendRow_(db.t('Orders'), o); });
+    rows.stages.forEach(function (s) { appendRow_(db.t('Stages'), s); });
+    rows.pauses.forEach(function (p) { appendRow_(db.t('Pauses'), p); });
+    rows.orders.forEach(function (o) { recalc_(db, o.order_key); }); // the same totals code as for real orders
+    db.commit();
+    SpreadsheetApp.flush();
+    assertNonDemoUntouched_(before, 'seedDemoData');
+    return { removed: removed, Orders: rows.orders.length, Stages: rows.stages.length, Pauses: rows.pauses.length,
+      workers: workers.map(function (w) { return w.name; }) };
+  });
+  var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses +
+    (res.removed.Orders ? ' (старі демо прибрано: ' + res.removed.Orders + ' замовлень)' : '') +
+    '. Працівники: ' + res.workers.join(', ') + '.';
+  Logger.log('seedDemoData: додано — ' + text);
+  demoAlert_('Демо-дані додано', 'Додано ' + DEMO_COUNT + ' завершених замовлень 2026-12/Д' + DEMO_FIRST + '…Д' + (DEMO_FIRST + DEMO_COUNT - 1) +
+    ' за 1–16 грудня.\n' + text + '\n\nНа дашборді буде жовта стрічка «Показано демо-дані». Видалити: Постобробка → Видалити демо-дані.');
+  return res;
+}

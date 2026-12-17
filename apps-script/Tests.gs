@@ -36,7 +36,7 @@ function assertEq_(actual, expected, msg) {
 }
 
 var CORE_TESTS = ['testPure', 'testJournal', 'testAuth', 'testScenario', 'testStats', 'testNewJournal'];
-var ADMIN_TESTS = ['testConflicts', 'testAdmin'];
+var ADMIN_TESTS = ['testConflicts', 'testAdmin', 'testDemo'];
 var TEST_BUDGET_MS = 4 * 60 * 1000; // a new test does not start after this: Google stops a run at 6 min
 
 function runTestsCore() { runTestGroup_('runTestsCore', CORE_TESTS); }
@@ -793,6 +793,84 @@ function testConflictsBody_() {
  * list rename with history, «Інше» → list item, time fixes with recalculation, overlaps and AuditLog.
  * Works only with test_ people, «TEST …» list items and TEST/ orders.
  */
+/**
+ * seedDemoData → checks → clearDemoData: every sheet is back exactly as it was.
+ * Skipped while demo data is being shown (it would delete it).
+ */
+function testDemo() {
+  guarded_('testDemo', testDemoBody_);
+}
+
+function testDemoBody_() {
+  if (hasDemoRows_(readTable_('Orders').rows)) { Logger.log('testDemo: пропущено — зараз показано демо-дані (спершу «Видалити демо-дані»).'); return; }
+  var workers = readTable_('Users').rows.filter(function (u) { return str_(u.role) === 'worker' && bool_(u.active) && normLogin_(u.login).indexOf(TEST_USER_PREFIX) !== 0; });
+  if (!workers.length) { Logger.log('testDemo: пропущено — немає справжніх працівників.'); return; }
+  function dump() {
+    var o = {};
+    DEMO_SHEETS.concat(['Users', 'Settings', 'StageTypes', 'PauseReasons']).forEach(function (n) {
+      var t = readTable_(n);
+      o[n] = t.rows.map(function (r) { return JSON.stringify(t.headers.map(function (h) { return h ? r[h] : ''; })); }).join('\n');
+    });
+    return o;
+  }
+  var before = dump();
+  var cleared = false;
+  try {
+    var res = seedDemoData();
+    assertEq_(res.Orders, DEMO_COUNT, 'демо: замовлень');
+    var db = db_();
+    var orders = db.t('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); });
+    var stages = db.t('Stages').rows.filter(function (s) { return isDemoRow_('Stages', s); });
+    var pauses = db.t('Pauses').rows.filter(function (p) { return isDemoRow_('Pauses', p); });
+    assertEq_(orders.length, DEMO_COUNT, 'рядків Orders з позначкою demo-');
+    assert_(orders.every(function (o) { return o.state === 'done' && o.finished_at && o.work_sec > 0 && /^2026-12\/Д9\d\d$/.test(o.order_key); }), 'лише завершені Д9xx з роботою');
+    assert_(orders.every(function (o) { return o.finished_at >= '2026-11-30T22:00:00Z' && o.finished_at < '2026-12-16T22:00:00Z'; }), 'завершені 1–16 грудня (за Києвом)');
+    assert_(stages.every(function (s) { return s.ended_at && s.work_sec > 0; }), 'усі етапи закриті й мають роботу');
+    function kyivMin(iso) { var p = Utilities.formatDate(new Date(iso), TZ, 'HH:mm').split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+    function weekday(iso) { var d = new Date(Utilities.formatDate(new Date(iso), TZ, 'yyyy-MM-dd') + 'T12:00:00Z').getUTCDay(); return d === 0 ? 7 : d; }
+    stages.concat(pauses).forEach(function (r) {
+      assert_(kyivMin(r.started_at) >= 540 && kyivMin(r.ended_at) <= 1080 && weekday(r.started_at) <= 5, 'робочий час: ' + r.started_at + ' – ' + r.ended_at);
+    });
+    var perOrder = {};
+    stages.forEach(function (s) { perOrder[s.order_key] = (perOrder[s.order_key] || 0) + 1; });
+    assert_(Object.keys(perOrder).every(function (k) { return perOrder[k] >= 1 && perOrder[k] <= 7; }), '1–6 етапів (+1 при передачі)');
+    var withPause = {};
+    pauses.forEach(function (p) { withPause[p.order_key] = true; });
+    var share = Object.keys(withPause).length / DEMO_COUNT;
+    assert_(share > 0.2 && share < 0.45, 'паузи приблизно в третини: ' + share);
+    assert_(pauses.some(function (p) { return p.resumed_by && p.resumed_by !== p.worker; }), 'є продовження іншим працівником');
+    assert_(stages.filter(function (s) { return s.stage_type === OTHER && s.custom_text; }).length >= 2, '2–3 етапи «Інше»');
+    var names = workers.map(function (u) { return str_(u.name) || normLogin_(u.login); });
+    assert_(stages.every(function (s) { return names.indexOf(s.worker) >= 0; }), 'етапи — на справжніх працівників');
+    orders.forEach(function (o) {
+      var r = recalc_(db_(), o.order_key);
+      assert_(r && r.work_sec === o.work_sec && r.wait_sec === o.wait_sec, 'підсумки як у recalc_: ' + o.order_key);
+    });
+    // The worker app sees nothing of it
+    var w = { login: normLogin_(workers[0].login), name: str_(workers[0].name), role: 'worker' };
+    var b = dispatch_('getBoard', {}, w);
+    assert_(b.ok, 'getBoard: ' + JSON.stringify(b).slice(0, 200));
+    var seen = JSON.stringify(b.data);
+    assert_(!demoKeys_().some(function (k) { return seen.indexOf(k) >= 0; }), 'getBoard не містить ключів демо');
+    // The dashboard sees it and is told so
+    var st = dispatch_('getStats', { from: '2026-12-01', to: '2026-12-16' }, { login: 'test_m', name: 'Тест', role: 'manager' });
+    assert_(st.ok && st.data.demo === true && st.data.kpi.donePeriod >= DEMO_COUNT, 'getStats: demo і завершені');
+    // Again: old demo rows are replaced, not doubled
+    seedDemoData();
+    assertEq_(readTable_('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); }).length, DEMO_COUNT, 'повторний запуск не подвоює');
+    var c = clearDemoData();
+    cleared = true;
+    assertEq_(c.Orders, DEMO_COUNT, 'видалено замовлень');
+    var after = dump();
+    Object.keys(before).forEach(function (n) { assert_(before[n] === after[n], 'аркуш ' + n + ' після clearDemoData — як був'); });
+    var st2 = dispatch_('getStats', { from: '2026-12-01', to: '2026-12-16' }, { login: 'test_m', name: 'Тест', role: 'manager' });
+    assert_(st2.ok && st2.data.demo === false, 'після видалення demo = false');
+    Logger.log('testDemo: OK');
+  } finally {
+    if (!cleared) { try { clearDemoData(); } catch (e) { Logger.log('testDemo: прибрати демо не вдалося: ' + e.message); } }
+  }
+}
+
 function testAdmin() {
   guarded_('testAdmin', testAdminBody_);
 }

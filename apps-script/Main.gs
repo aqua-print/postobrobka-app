@@ -159,5 +159,8 @@ function onOpen() {
     .addItem('Перевірити журнали', 'testJournal')
     .addItem('Налаштувати аркуші (setup)', 'setup')
     .addItem('Прибрати тестові дані', 'cleanupTestData')
+    .addSeparator()
+    .addItem('Додати демо-дані', 'seedDemoData')
+    .addItem('Видалити демо-дані', 'clearDemoData')
     .addToUi();
 }

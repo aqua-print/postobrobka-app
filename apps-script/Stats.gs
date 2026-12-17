@@ -163,6 +163,7 @@ function apiGetStats_(req, session) {
   return {
     period: { from: from, to: to },
     today: today,
+    demo: hasDemoRows_(orders), // demo rows (Demo.gs) exist: the dashboard shows a yellow strip
     kpi: {
       doneToday: done.filter(function (o) { return inRange_(o.finished_at, todayB); }).length,
       doneWeek: done.filter(function (o) { return inRange_(o.finished_at, weekB); }).length,

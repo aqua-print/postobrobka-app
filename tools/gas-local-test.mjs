@@ -65,7 +65,7 @@ step('часовий пояс: справжні IANA так, вигадані н
 });
 step('ліміт часу: група зупиняється між тестами і каже, що лишилось', () => {
   const left = g(`(function () { var b = TEST_BUDGET_MS; TEST_BUDGET_MS = -1; try { return runTestGroup_('demo', ADMIN_TESTS); } finally { TEST_BUDGET_MS = b; } })()`);
-  assert(JSON.stringify(left) === '["testAdmin"]', 'лишилось: ' + JSON.stringify(left));
+  assert(JSON.stringify(left) === '["testAdmin","testDemo"]', 'лишилось: ' + JSON.stringify(left));
   assert(g('TEST_CLOCK_MS_') === 0, 'тестовий годинник повернуто');
 });
 step('тести не змінили справжніх рядків Users, Orders, Stages, Pauses', () => {

@@ -33,8 +33,10 @@
   <!-- Вхід -->
   <section id="login-view" class="login" hidden>
     <!-- Логотип лише на екрані входу; видно один — за темою (loading=lazy: прихований не завантажується). -->
-    <img class="login__logo logo--on-light" src="logo/aqua-print_black.png" alt="Aqua Print" width="200" height="38" loading="lazy">
-    <img class="login__logo logo--on-dark" src="logo/aqua-print_white.png" alt="Aqua Print" width="200" height="38" loading="lazy">
+    <a class="home-link" href="./" aria-label="На головну">
+      <img class="login__logo logo--on-light" src="logo/aqua-print_black.png" alt="" width="200" height="38" loading="lazy">
+      <img class="login__logo logo--on-dark" src="logo/aqua-print_white.png" alt="" width="200" height="38" loading="lazy">
+    </a>
     <form id="login-form" class="login__card" novalidate>
       <h1 class="login__title">Постобробка</h1>
       <p class="login__sub">Увійдіть, щоб почати роботу</p>
@@ -53,8 +55,10 @@
 
   <!-- Temporary password → the person sets their own -->
   <section id="pass-view" class="login" hidden>
-    <img class="login__logo logo--on-light" src="logo/aqua-print_black.png" alt="Aqua Print" width="200" height="38" loading="lazy">
-    <img class="login__logo logo--on-dark" src="logo/aqua-print_white.png" alt="Aqua Print" width="200" height="38" loading="lazy">
+    <a class="home-link" href="./" aria-label="На головну">
+      <img class="login__logo logo--on-light" src="logo/aqua-print_black.png" alt="" width="200" height="38" loading="lazy">
+      <img class="login__logo logo--on-dark" src="logo/aqua-print_white.png" alt="" width="200" height="38" loading="lazy">
+    </a>
     <form id="pass-form" class="login__card" novalidate>
       <h1 class="login__title">Новий пароль</h1>
       <p class="login__sub">Ви увійшли з тимчасовим паролем. Придумайте свій — щонайменше 8 символів.</p>

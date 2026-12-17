@@ -309,3 +309,7 @@ body.is-pending #btn-refresh svg { animation: spin .8s linear infinite; }
 .check-list .ok { color: var(--success); font-weight: 600; flex: none; }
 .check-list b { font-weight: 600; }
 .link-btn--inline { margin-left: 6px; }
+
+/* Logo → home (login and new-password screens) */
+.home-link { display: inline-flex; cursor: pointer; text-decoration: none; border-radius: 4px; }
+.home-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }

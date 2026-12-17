@@ -150,6 +150,12 @@ http.createServer((req, res) => {
     res.writeHead(200); res.end(m);
     return;
   }
+  // Demo data for checks: /__dev/demo?on=1 — seedDemoData(), ?on=0 — clearDemoData().
+  if (url.pathname === '/__dev/demo') {
+    const r = g(url.searchParams.get('on') === '1' ? 'JSON.stringify(seedDemoData())' : 'JSON.stringify(clearDemoData())');
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(r);
+    return;
+  }
   // Reset an order (all its rows) for checks: /__dev/reset?key=2026-12/Д31
   if (url.pathname === '/__dev/reset') {
     const key = String(url.searchParams.get('key') || '');

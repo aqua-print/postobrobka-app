@@ -391,6 +391,12 @@ await step('Тимчасовий пароль: вхід → екран «Нов�
   await waitFor(`!document.getElementById('login-view').hidden`, 'форма входу');
 });
 
+await step('Логотип на вході — посилання «На головну» (рука, без підкреслення)', async () => {
+  const l = await ev(`(function(){var a=document.querySelector('#login-view .home-link'), s=getComputedStyle(a);
+    return {label:a.getAttribute('aria-label'), href:a.getAttribute('href'), cursor:s.cursor, deco:s.textDecorationLine};})()`);
+  assert(l.label === 'На головну' && l.href === './' && l.cursor === 'pointer' && l.deco === 'none', JSON.stringify(l));
+});
+
 await step('Логотип: на вході — чорний у світлій темі, білий у темній; на головному екрані немає', async () => {
   const shown = () => ev(`[].filter.call(document.querySelectorAll('.login__logo'), function(i){return i.offsetWidth>0}).map(function(i){return i.getAttribute('src')+':'+i.offsetWidth+':'+(i.complete&&i.naturalWidth>0)}).join(',')`);
   await ev(`document.documentElement.setAttribute('data-theme','light'); true`);
