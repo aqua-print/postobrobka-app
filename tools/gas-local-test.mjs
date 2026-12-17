@@ -43,6 +43,26 @@ step('testAuth', () => g('testAuth()'));
 step('testScenario', () => g('testScenario()'));
 step('runAllTests', () => g('runAllTests()'));
 step('runTestsCore і runTestsAdmin окремо', () => { g('runTestsCore()'); g('runTestsAdmin()'); });
+step('testAdmin падає одразу після зміни параметрів → finally повертає Settings, тестові дані прибрано', () => {
+  const settings = () => JSON.stringify(project.getSheetByName('Settings').data);
+  const before = settings();
+  // Fail once, right after a parameter was really written (the first clearConfig_ after «6 год» is saved).
+  g(`(function () { var orig = clearConfig_, fired = false;
+      clearConfig_ = function () { orig(); if (!fired && getSetting_('long_stage_warn_hours') === '6') { fired = true; clearConfig_ = orig; throw new Error('штучна помилка'); } };
+    })()`);
+  let err = '';
+  try { g('testAdmin()'); } catch (e) { err = e.message; }
+  assert(err, 'тест мав упасти');
+  assert(settings() === before, 'Settings повернуто: ' + err);
+  const left = g(`readTable_('Users').rows.filter(function (r) { return String(r.login).indexOf('test_') === 0; }).length`);
+  assert(left === 0, 'тестових користувачів лишилось: ' + left);
+});
+step('часовий пояс: справжні IANA так, вигадані ні (як formatDate на Google, що не падає)', () => {
+  for (const tz of ['Europe/Kyiv', 'Europe/Warsaw', 'America/New_York', 'America/Argentina/Buenos_Aires', 'UTC']) assert(g(`isValidTimeZone_('${tz}')`), tz);
+  for (const tz of ['Mars/Base', 'Europe/Atlantis', 'europe/kyiv', 'Kyiv', 'GMT+3', '', 'Europe/Kyiv; x']) assert(!g(`isValidTimeZone_(${JSON.stringify(tz)})`), tz);
+  // without Intl: the Java check alone
+  assert(g(`(function () { var I = Intl; Intl = undefined; try { return isValidTimeZone_('Europe/Kyiv') && !isValidTimeZone_('Mars/Base'); } finally { Intl = I; } })()`), 'без Intl');
+});
 step('ліміт часу: група зупиняється між тестами і каже, що лишилось', () => {
   const left = g(`(function () { var b = TEST_BUDGET_MS; TEST_BUDGET_MS = -1; try { return runTestGroup_('demo', ADMIN_TESTS); } finally { TEST_BUDGET_MS = b; } })()`);
   assert(JSON.stringify(left) === '["testAdmin"]', 'лишилось: ' + JSON.stringify(left));

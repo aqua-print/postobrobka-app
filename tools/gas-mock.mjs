@@ -157,7 +157,10 @@ const ctx = {
     getUuid: () => crypto.randomUUID(),
     base64EncodeWebSafe: (bytes) => Buffer.from(bytes.map((b) => b & 255)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
     sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+    // Like Google (Java TimeZone): an unknown zone does not throw, it silently becomes GMT.
     formatDate: (d, tz, fmt) => {
+      try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch (e) { tz = 'UTC'; }
+      if (/z/.test(fmt)) return fmt.replace(/z+/, tz === 'UTC' ? 'Greenwich Mean Time' : tz);
       const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
       return fmt.replace('yyyy', p.year).replace('MM', p.month).replace('dd', p.day).replace('HH', p.hour).replace('mm', p.minute).replace('ss', p.second);

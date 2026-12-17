@@ -118,6 +118,21 @@ function activeAdmins_(t) {
   }).length;
 }
 
+/** A switch value from the page: only true / false; anything else is refused (nothing is written). */
+function boolParam_(v, what) {
+  if (v === true || v === false) return v;
+  fail_('validation', what + ': очікувалось так або ні.');
+}
+
+/** A person's name: 1–100 characters, no control characters. */
+function checkPersonName_(v) {
+  var name = str_(v).replace(/\s+/g, ' ');
+  if (!name) fail_('validation', 'Вкажіть ім\'я.');
+  if (name.length > 100) fail_('validation', 'Задовге ім\'я (до 100 символів).');
+  if (/[\u0000-\u001f\u007f]/.test(name)) fail_('validation', 'В імені є недопустимі символи.');
+  return name;
+}
+
 function checkPassword_(p) {
   p = p == null ? '' : String(p);
   if (p.length < MIN_PASSWORD) fail_('validation', 'Пароль має містити щонайменше ' + MIN_PASSWORD + ' символів.');
@@ -147,19 +162,23 @@ function updateSessions_(login, patch) {
 function apiAdminUserSave_(req, session) {
   requireAdmin_(session);
   var login = normLogin_(req.login);
+  // Everything is checked before the lock: a bad field means nothing is written.
+  if (req.can_admin != null) boolParam_(req.can_admin, 'Доступ до налаштувань');
+  if (req.active != null) boolParam_(req.active, 'Активний');
+  if (req.name != null || req.create) checkPersonName_(req.name);
+  if (req.role != null && ROLES.indexOf(str_(req.role).toLowerCase()) < 0) fail_('validation', 'Оберіть роль: працівник, менеджер або адмін.');
   return withLock_(function () {
     var t = readTable_('Users');
     var row = t.rows.filter(function (r) { return normLogin_(r.login) === login; })[0];
     if (req.create) {
       if (!LOGIN_RE.test(login)) fail_('validation', 'Логін: латиниця, цифри, крапка, дефіс чи підкреслення, 2–32 символи, без пробілів.');
       if (row) fail_('validation', 'Логін «' + login + '» уже зайнятий.');
-      var name = str_(req.name);
-      if (!name) fail_('validation', 'Вкажіть ім\'я.');
+      var name = checkPersonName_(req.name);
       var role = str_(req.role).toLowerCase();
       if (ROLES.indexOf(role) < 0) fail_('validation', 'Оберіть роль.');
       var pass = checkPassword_(req.password);
       var salt = newSalt_();
-      var data = { login: login, password_hash: hashPassword_(salt, pass), salt: salt, name: name.slice(0, 100), role: role, active: true,
+      var data = { login: login, password_hash: hashPassword_(salt, pass), salt: salt, name: name, role: role, active: true,
         can_admin: role === 'manager' && req.can_admin === true, must_change_password: true, last_login: '' };
       appendRow_(t, data);
       audit_(session, 'Додано людину', name + ' · ' + login, '', ROLE_LABELS[role] + (data.can_admin ? ', доступ до налаштувань' : ''), '');
@@ -169,9 +188,7 @@ function apiAdminUserSave_(req, session) {
     var before = userView_(row);
     var patch = {};
     if (req.name != null) {
-      var nm = str_(req.name);
-      if (!nm) fail_('validation', 'Вкажіть ім\'я.');
-      patch.name = nm.slice(0, 100);
+      patch.name = checkPersonName_(req.name);
     }
     if (req.role != null) {
       var r2 = str_(req.role).toLowerCase();
@@ -331,6 +348,10 @@ function checkItemName_(name) {
 function apiAdminListSave_(req, session) {
   requireAdmin_(session);
   var L = listSheet_(req.kind);
+  if (['add', 'rename', 'toggle', 'reorder'].indexOf(str_(req.op)) < 0) fail_('validation', 'Невідома дія зі списком.');
+  if (str_(req.op) === 'toggle') boolParam_(req.active, 'Увімкнено');
+  if (str_(req.op) === 'rename') checkItemName_(req.newName);
+  if (str_(req.op) === 'add') checkItemName_(req.name);
   var res = withLock_(function () {
     var t = readTable_(L.sheet);
     var op = str_(req.op);
@@ -359,7 +380,7 @@ function apiAdminListSave_(req, session) {
     } else if (op === 'toggle') {
       var tr = findListRow_(t, req.name);
       if (!tr || str_(tr.name) === OTHER) fail_('not_found', 'Пункт не знайдено.');
-      var on = req.active === true;
+      var on = boolParam_(req.active, 'Увімкнено');
       if (bool_(tr.active) === on) return {};
       if (!on && t.rows.filter(function (r) { return bool_(r.active) && str_(r.name) !== OTHER; }).length <= 1) {
         fail_('validation', 'Має лишитися хоча б один увімкнений пункт.');
@@ -557,6 +578,10 @@ function apiAdminFixTime_(req, session) {
   var key = str_(req.order_key);
   var reason = str_(req.reason);
   if (reason.length < 3) fail_('validation', 'Вкажіть причину виправлення.');
+  if (reason.length > 300) fail_('validation', 'Задовга причина (до 300 символів).');
+  if (req.kind !== 'stage' && req.kind !== 'pause') fail_('validation', 'Що виправляємо: етап чи паузу?');
+  if (!str_(req.id)) fail_('validation', 'Не вказано, який запис виправляти.');
+  if (['', 'finish', 'pause'].indexOf(str_(req.then)) < 0) fail_('validation', 'Що далі: «завершити замовлення» або «поставити на паузу».');
   var newStart = isoOrEmpty_(req.started_at, 'Початок');
   var newEnd = isoOrEmpty_(req.ended_at, 'Кінець');
   if (!newStart) fail_('validation', 'Вкажіть початок.');
@@ -669,12 +694,35 @@ function apiAdminResetOrder_(req, session) {
 // ---------- Parameters ----------
 
 var PARAMS = [
-  { key: 'long_stage_warn_hours', label: 'Попереджати про довгий етап, год', type: 'number', min: 0.5, max: 72 },
-  { key: 'session_hours', label: 'Вхід діє, днів', type: 'days', min: 1, max: 365 },
-  { key: 'app_poll_seconds', label: 'Автооновлення застосунку, с', type: 'int', min: 10, max: 600 },
+  { key: 'long_stage_warn_hours', label: 'Попереджати про довгий етап, год', type: 'int', min: 1, max: 24 },
+  { key: 'session_hours', label: 'Вхід діє, днів', type: 'days', min: 1, max: 90 },
+  { key: 'app_poll_seconds', label: 'Автооновлення застосунку, с', type: 'int', min: 10, max: 300 },
   { key: 'timezone', label: 'Часовий пояс', type: 'tz' },
   { key: 'write_back_enabled', label: 'Ставити «Виконано» в журнал при завершенні', type: 'bool' }
 ];
+
+/**
+ * A real IANA zone (Europe/Kyiv, America/New_York, UTC). Google's formatDate does not refuse an unknown zone
+ * (it silently uses GMT), so: the shape of the name, then Intl (refuses unknown zones), and if Intl does not
+ * know the name (old data, e.g. Europe/Kyiv) — Java must give it a real offset, not the GMT fallback.
+ */
+function isValidTimeZone_(tz) {
+  tz = String(tz == null ? '' : tz);
+  if (tz === 'UTC') return true;
+  if (!/^[A-Z][A-Za-z_-]+(\/[A-Z][A-Za-z0-9_+-]+){1,2}$/.test(tz)) return false;
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+      return true;
+    }
+  } catch (e) { /* not known to Intl — ask Java */ }
+  try {
+    var gmt = /^(GMT|UTC|Greenwich Mean Time|Coordinated Universal Time)$/;
+    var jan = Utilities.formatDate(new Date(Date.UTC(2026, 0, 15)), tz, 'zzzz');
+    var jul = Utilities.formatDate(new Date(Date.UTC(2026, 6, 15)), tz, 'zzzz');
+    return !(gmt.test(jan) && gmt.test(jul));
+  } catch (e) { return false; }
+}
 
 function paramValue_(p, s) {
   var v = s[p.key];
@@ -694,24 +742,29 @@ function apiAdminSettings_(req, session) {
 
 function apiAdminSettingsSave_(req, session) {
   requireAdmin_(session);
-  var v = req.values || {};
+  var v = req.values;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) fail_('validation', 'Немає значень параметрів.');
+  var known = PARAMS.map(function (p) { return p.key; });
+  Object.keys(v).forEach(function (k) { if (known.indexOf(k) < 0) fail_('validation', 'Невідомий параметр «' + k + '».'); });
   var s = getSettings_();
   var writes = [];
+  // All values are checked first; one bad value — nothing is saved.
   PARAMS.forEach(function (p) {
     if (!(p.key in v)) return;
     var x = v[p.key], stored;
-    if (p.type === 'bool') stored = x === true ? 'TRUE' : 'FALSE';
+    if (p.type === 'bool') stored = boolParam_(x, p.label) ? 'TRUE' : 'FALSE';
     else if (p.type === 'tz') {
       x = str_(x);
-      try { Utilities.formatDate(new Date(), x, 'HH'); if (!/^[A-Za-z_]+(\/[A-Za-z_+-]+)+$|^UTC$/.test(x)) throw new Error(); }
-      catch (e) { fail_('validation', p.label + ': невідомий часовий пояс «' + x + '» (приклад: Europe/Kyiv).'); }
+      if (!isValidTimeZone_(x)) fail_('validation', p.label + ': «' + x + '» — не часовий пояс. Вкажіть назву з бази IANA, напр. Europe/Kyiv.');
       stored = x;
     } else {
-      var n = Number(String(x).replace(',', '.'));
-      if (!isFinite(n) || n < p.min || n > p.max || (p.type === 'int' && Math.round(n) !== n)) {
-        fail_('validation', p.label + ': від ' + p.min + ' до ' + p.max + (p.type === 'int' ? ', ціле число' : '') + '.');
+      // Whole numbers only: «4», 4. Not «4,5», «», «abc».
+      var raw = typeof x === 'number' ? String(x) : str_(x);
+      if (!/^\d+$/.test(raw) || Number(raw) < p.min || Number(raw) > p.max) {
+        fail_('validation', p.label + ': ціле число від ' + p.min + ' до ' + p.max + ' (зараз «' + raw + '»).');
       }
-      stored = p.type === 'days' ? String(Math.round(n * 24)) : String(n);
+      var n = Number(raw);
+      stored = p.type === 'days' ? String(n * 24) : String(n);
     }
     if (String(s[p.key]) !== stored) writes.push([p, stored]);
   });

@@ -78,10 +78,11 @@ function runTestGroup_(groupName, names) {
 
 var TEST_USER_PREFIX = 'test_';
 var TEST_KEY_PREFIX = 'TEST/';
-var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses', 'StageTypes', 'PauseReasons', 'AuditLog'];
+var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses', 'StageTypes', 'PauseReasons', 'AuditLog', 'Settings'];
 var TEST_ITEM_PREFIX = 'TEST ';
 
 function isTestRow_(sheetName, obj) {
+  if (sheetName === 'Settings') return false; // every Settings row is real: tests restore what they change
   if (sheetName === 'Users' || sheetName === 'AuditLog') return normLogin_(obj.login).indexOf(TEST_USER_PREFIX) === 0;
   if (sheetName === 'StageTypes' || sheetName === 'PauseReasons') return String(obj.name || '').indexOf(TEST_ITEM_PREFIX) === 0;
   return String(obj.order_key || '').indexOf(TEST_KEY_PREFIX) === 0;
@@ -843,6 +844,18 @@ function testAdminBody_() {
     return key;
   }
   cleanup(true);
+  // Parameters the test changes on purpose; restored in finally, whatever happens.
+  var settingsBefore = {};
+  PARAMS.forEach(function (p) { settingsBefore[p.key] = getSettings_()[p.key]; });
+  function restoreSettings() {
+    clearConfig_();
+    var now = getSettings_(), back = [];
+    Object.keys(settingsBefore).forEach(function (k) {
+      if (String(now[k]) !== String(settingsBefore[k])) { setSetting_(k, settingsBefore[k]); back.push(k); }
+    });
+    if (back.length) Logger.log('testAdmin: параметри повернуто як було: ' + back.join(', '));
+    clearConfig_();
+  }
   try {
     addUser(ADM.login, 'Test-pass-123', ADM.name, 'admin');
     addUser(MGR.login, 'Test-pass-123', MGR.name, 'manager');
@@ -986,11 +999,55 @@ function testAdminBody_() {
     assert_(auditLast('Скинуто замовлення'), 'AuditLog: скинуто');
 
     // 7. Parameters: validation, nothing written without changes
-    errIs(call('adminSettingsSave', { values: { app_poll_seconds: 5 } }, ADM), 'validation', 'автооновлення 5 с');
-    errIs(call('adminSettingsSave', { values: { timezone: 'Mars/Base' } }, ADM), 'validation', 'часовий пояс');
     var cur = ok(call('adminSettings', {}, ADM), 'settings').values;
+    function rawSettings() { clearConfig_(); var x = getSettings_(); return JSON.stringify(PARAMS.map(function (p) { return x[p.key]; })); }
+    var rawBefore = rawSettings();
+    [
+      [{ timezone: 'Mars/Base' }, 'не часовий пояс'], [{ timezone: 'Europe/Atlantis' }, 'не часовий пояс'], [{ timezone: 'europe/kyiv' }, 'не часовий пояс'],
+      [{ timezone: '' }, 'не часовий пояс'], [{ timezone: 'GMT+3' }, 'не часовий пояс'],
+      [{ long_stage_warn_hours: 0 }, 'від 1 до 24'], [{ long_stage_warn_hours: 25 }, 'від 1 до 24'], [{ long_stage_warn_hours: '4,5' }, 'ціле число'],
+      [{ long_stage_warn_hours: 4.5 }, 'ціле число'], [{ long_stage_warn_hours: 'abc' }, 'ціле число'], [{ long_stage_warn_hours: '' }, 'ціле число'],
+      [{ session_hours: 0 }, 'від 1 до 90'], [{ session_hours: 91 }, 'від 1 до 90'],
+      [{ app_poll_seconds: 9 }, 'від 10 до 300'], [{ app_poll_seconds: 301 }, 'від 10 до 300'], [{ app_poll_seconds: -30 }, 'ціле число'],
+      [{ write_back_enabled: 'TRUE' }, 'так або ні'], [{ unknown_key: 1 }, 'Невідомий параметр'],
+      // one bad value among good ones: nothing is saved
+      [{ long_stage_warn_hours: 5, app_poll_seconds: 45, timezone: 'Mars/Base' }, 'не часовий пояс']
+    ].forEach(function (c) {
+      errIs(call('adminSettingsSave', { values: c[0] }, ADM), 'validation', 'параметри ' + JSON.stringify(c[0]), c[1]);
+      assertEq_(rawSettings(), rawBefore, 'після відмови ' + JSON.stringify(c[0]) + ' Settings не змінено');
+    });
+    errIs(call('adminSettingsSave', {}, ADM), 'validation', 'без значень');
     ok(call('adminSettingsSave', { values: cur }, ADM), 'зберегти без змін');
     assertEq_(auditLast('Змінено параметр'), null, 'без змін — без записів');
+    ok(call('adminSettingsSave', { values: { timezone: 'Europe/Kyiv', long_stage_warn_hours: '6', app_poll_seconds: 45 } }, ADM), 'правильні значення');
+    clearConfig_();
+    assertEq_(getSetting_('long_stage_warn_hours'), '6', 'збережено 6 год');
+    assertEq_(getSetting_('app_poll_seconds'), '45', 'збережено 45 с');
+    assert_(auditLast('Змінено параметр'), 'AuditLog: параметр');
+    restoreSettings();
+    assertEq_(rawSettings(), rawBefore, 'параметри повернуто');
+
+    // Every writing admin action refuses bad input (and writes nothing)
+    errIs(call('adminUserSave', { login: WRK.login, active: 'false' }, ADM), 'validation', 'active рядком', 'так або ні');
+    errIs(call('adminUserSave', { login: WRK.login, can_admin: 1 }, ADM), 'validation', 'can_admin числом', 'так або ні');
+    errIs(call('adminUserSave', { login: WRK.login, role: 'boss' }, ADM), 'validation', 'невідома роль', 'роль');
+    errIs(call('adminUserSave', { login: WRK.login, name: '   ' }, ADM), 'validation', 'порожнє ім\'я', 'ім');
+    errIs(call('adminUserSave', { login: WRK.login, name: new Array(102).join('я') }, ADM), 'validation', 'задовге ім\'я', 'Задовге');
+    errIs(call('adminUserSave', { create: true, login: L('x'), name: '', role: 'worker', password: 'Tmp-pass-1234' }, ADM), 'validation', 'нова людина без імені');
+    errIs(call('adminUserPassword', { login: WRK.login, password: '' }, ADM), 'validation', 'порожній тимчасовий пароль');
+    errIs(call('adminListSave', { kind: 'stages', op: 'toggle', name: t1b, active: 'yes' }, ADM), 'validation', 'перемикач рядком', 'так або ні');
+    errIs(call('adminListSave', { kind: 'stages', op: 'drop', name: t1b }, ADM), 'validation', 'невідома дія зі списком');
+    errIs(call('adminListSave', { kind: 'nope', op: 'add', name: 'x' }, ADM), 'validation', 'невідомий список');
+    errIs(call('adminListSave', { kind: 'stages', op: 'add', name: '' }, ADM), 'validation', 'порожня назва');
+    errIs(call('adminListSave', { kind: 'stages', op: 'add', name: new Array(90).join('я') }, ADM), 'validation', 'задовга назва');
+    errIs(call('adminListSave', { kind: 'stages', op: 'reorder', order: 'x' }, ADM), 'bad_state', 'порядок не списком');
+    errIs(call('adminPromote', { kind: 'stages', text: '' }, ADM), 'validation', 'перенести порожнє');
+    errIs(call('adminFixTime', { order_key: K1, kind: 'order', id: 'x', started_at: s1.started_at, reason: 'тест' }, ADM), 'validation', 'невідомий kind', 'етап чи паузу');
+    errIs(call('adminFixTime', { order_key: K1, kind: 'stage', id: s1.id, started_at: 'вчора', reason: 'тест' }, ADM), 'validation', 'час не розпізнано', 'неправильний час');
+    errIs(call('adminFixTime', { order_key: K1, kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: s1.ended_at, then: 'delete', reason: 'тест' }, ADM), 'validation', 'невідоме «що далі»', 'Що далі');
+    errIs(call('adminFixTime', { order_key: K1, kind: 'stage', id: s1.id, started_at: s1.started_at, ended_at: s1.ended_at, reason: new Array(310).join('я') }, ADM), 'validation', 'задовга причина', 'Задовга');
+    errIs(call('adminJournalConfirm', { url: 'https://example.com/x', month: '2027-01' }, ADM), 'validation', 'журнал: не посилання');
+    errIs(call('adminJournalConfirm', { url: 'https://docs.google.com/spreadsheets/d/abc/edit', month: '2027-13' }, ADM), 'validation', 'журнал: місяць 13');
 
     // 8. Audit list: newest first, filter by person
     var log = ok(call('adminAudit', { login: ADM.login }, ADM), 'adminAudit').rows;
@@ -1000,6 +1057,6 @@ function testAdminBody_() {
   } finally {
     TEST_MODE_ = false;
     TEST_JOURNAL_ = null;
-    cleanup(false);
+    try { restoreSettings(); } finally { cleanup(false); }
   }
 }
