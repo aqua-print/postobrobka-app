@@ -111,6 +111,31 @@
 - У редакторі Apps Script: `runAllTests` або окремо `testJournal` (лише читає журнали).
 - Розгорнутий Web App: `API_URL='…/exec' PB_LOGIN=<логін> bash scripts/smoke.sh` — пароль спитає сам.
 
+## Розгортання
+
+**Сайти (GitHub Pages).** Адреси:
+- застосунок: <https://aqua-print.github.io/postobrobka-app/>
+- дашборд: <https://aqua-print.github.io/postobrobka-dashboard/>
+
+Pages увімкнено в режимі «GitHub Actions». Кожен push у `main`, що змінює `web/`, публікує папку `web/`
+(`.github/workflows/pages.yml`, 1–2 хв); стан — вкладка Actions. Вручну: Actions → Pages → Run workflow.
+Після публікації на телефоні чи в браузері — оновити сторінку (на комп'ютері Ctrl+Shift+R).
+
+**Сервер (Apps Script)** — у тій самій адресі Web App, нового розгортання не створюємо:
+```
+clasp push --force
+clasp update-deployment <id розгортання> -d "<що змінено>"
+```
+Нова версія підхоплюється приблизно за хвилину. Адреса Web App — у `web/config.js` обох сайтів (`API_URL`).
+
+**Посилання між сайтами:** `DASHBOARD_URL` у `web/config.js` застосунку (кнопка «Дашборд», лише admin) і
+`APP_URL` у `web/config.js` дашборда («Відкрити застосунок працівника»).
+
+## Стан на 17.12
+
+- Дашборд (етап 3) злито в `main` репозиторію дашборда. Етап 4: обидва сайти на GitHub Pages,
+  Web App оновлено до @6 (`getStats`: «вчора», середнє за день тижня).
+
 ## Стан на 16.12
 
 **Зроблено і перевірено** (у `main`, Web App оновлено на версію @5, та сама адреса):
@@ -125,8 +150,4 @@
 **Оновлення 17.12:** дашборд (етап 3) готовий до перевірки в гілці `wip/dashboard` репозиторію
 `aqua-print/postobrobka-dashboard`, браузерні перевірки проходять. Після перевірки — злиття в `main`, далі етап 4.
 
-**Що робити далі, першим кроком:**
-1. У таблиці «Постобробка — облік»: «Постобробка → Налаштувати аркуші (setup)» (додасть аркуш Perf і рядки
-   `journal_changed_by` / `journal_changed_at` у Settings), потім `runAllTests` (нові тести `testStats`, `testNewJournal`).
-2. Перевірити дашборд (`node tools/dev-server.mjs` → `/dashboard/?as=boss`) і злити `wip/dashboard` у `main`.
-3. Етап 4 — GitHub Pages для обох сайтів (`.github/workflows/pages.yml`) і README для розгортання.
+**Що робити далі:** перевірка на телефонах; далі — за побажаннями після роботи у відділі.
