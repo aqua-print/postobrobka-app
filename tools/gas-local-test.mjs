@@ -210,6 +210,12 @@ step('великий Stages: getBoard читає лише хвіст і бачи
   const b = post({ action: 'getBoard', token: t, timing: true });
   assert(b.ok && b.data.active && b.data.active.stage && b.data.active.stage.seq === 1, 'активне замовлення з етапом видно');
   assert(b.perf.n['lastRow:Stages'] === 1, 'Stages читається хвостом: ' + JSON.stringify(b.perf.n));
+  assert(!('read:Progress' in b.perf.n), 'поки штук не рахують — Progress не читається: ' + JSON.stringify(b.perf.n));
+  const ex = { state: 'in_progress', stage_id: b.data.active.stage.stage_id };
+  const pr = post({ action: 'progress', token: t, order_key: K, delta: 2, qty_total: 5, expected: ex, client_action_id: 'big-p1', timing: true });
+  assert(pr.ok && pr.data.active.qty_done === 2 && pr.data.active.progress.length === 1, 'відмітка на великому аркуші: ' + JSON.stringify(pr).slice(0, 200));
+  const b2 = post({ action: 'getBoard', token: t, timing: true });
+  assert(b2.perf.n['read:Progress'] === 1 && b2.data.active.qty_total === 5, 'зі штуками — Progress читається один раз: ' + JSON.stringify(b2.perf.n));
   const d = post({ action: 'finish', token: t, order_key: K, client_action_id: 'big2' });
   assert(d.ok && !d.data.active, 'finish на великому аркуші');
   const rows = project.getSheetByName('Stages').data.filter((r) => r[1] === K);
@@ -313,6 +319,30 @@ step('rotateJournal', () => {
   const s = g('clearConfig_(); getSettings_()');
   assert(s.journal_previous_month === '2026-12' && s.journal_current_month === '2027-01', 'місяці');
   assert(s.journal_previous_url.includes('DEC'), 'url');
+});
+
+step('кількість штук: до setup() (старий вигляд таблиці) застосунок працює; setup() додає Progress і стовпці, дані не чіпає', () => {
+  // Old spreadsheet: no Progress sheet, no qty_* columns in Orders.
+  const O = project.getSheetByName('Orders');
+  const head = O.data[0].map(String);
+  const qi = head.indexOf('qty_total');
+  O.data = O.data.map((r) => r.slice(0, qi));
+  project.deleteSheet(project.getSheetByName('Progress'));
+  g('clearConfig_()');
+  const ordersBefore = JSON.stringify(O.data);
+  const t = post({ action: 'login', login: 'ivan', password: 'pass-Ivan-123', with_board: false }).data.token;
+  const b = post({ action: 'getBoard', token: t });
+  assert(b.ok, 'getBoard без Progress: ' + JSON.stringify(b).slice(0, 200));
+  const any = (b.data.active ? [b.data.active] : []).concat(b.data.paused)[0];
+  if (any) {
+    const r = post({ action: 'progress', token: t, order_key: any.order_key, delta: 1, qty_total: 5, expected: { state: any.state }, client_action_id: 'local-p-1' });
+    assert(!r.ok && /setup\(\)/.test(r.message), 'дія без аркуша — підказка про setup(): ' + JSON.stringify(r));
+  }
+  const log = g('setup()');
+  assert(log.includes('Створено аркуш Progress') && log.includes('Orders: додано стовпець qty_total') && log.includes('Orders: додано стовпець qty_done'), log);
+  const after = O.data.map((r) => r.slice(0, qi));
+  assert(JSON.stringify(after) === ordersBefore.replace(/^\[\[[^\]]*\]/, JSON.stringify([after[0]])) || JSON.stringify(after.slice(1)) === JSON.stringify(JSON.parse(ordersBefore).slice(1)), 'рядки Orders не змінено');
+  assert(g('setup()').includes('змін немає'), 'повторний setup нічого не змінює');
 });
 
 console.log(failed ? `\n${failed} перевірок НЕ пройдено` : '\nУсі локальні перевірки пройдено');

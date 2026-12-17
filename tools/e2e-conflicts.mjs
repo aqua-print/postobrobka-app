@@ -75,9 +75,9 @@ const aid = () => 'phone-' + Date.now() + '-' + (++n);
 const phoneBoard = async () => (await api('getBoard', {}, PHONE)).data;
 const orderState = async (key) => {
   const b = await phoneBoard();
-  if (b.active && b.active.order_key === key) return { state: 'in_progress', stage: b.active.stage && b.active.stage.stage_id, stages: b.active.stages_count };
+  if (b.active && b.active.order_key === key) return { state: 'in_progress', stage: b.active.stage && b.active.stage.stage_id, stages: b.active.stages_count, qty: b.active.qty_done };
   const p = b.paused.find((o) => o.order_key === key);
-  if (p) return { state: 'paused', stage: p.stage && p.stage.stage_id, stages: p.stages_count, pause: p.pause && p.pause.pause_id };
+  if (p) return { state: 'paused', stage: p.stage && p.stage.stage_id, stages: p.stages_count, pause: p.pause && p.pause.pause_id, qty: p.qty_done };
   return { state: 'gone' };
 };
 const msg = () => text('#msg-banner-text');
@@ -124,6 +124,13 @@ const desktop = {
   pause: async () => { await click('#sec-active [data-act=pause]'); await pickAndOk(); },
   finish: async () => { await click('#sec-active [data-act=finish]'); await waitFor(sheetOpen, 'вікно'); await click('#sheet [data-ok]'); },
   updateStage: async () => { await click('[data-act=edit-stage]'); await pickAndOk('Поклейка скотчу'); },
+  progress: async () => {
+    await click('#sec-active [data-act=part]');
+    await waitFor(sheetOpen, 'вікно');
+    await ev(`(function(){var f=document.querySelector('#sheet [data-total-field]'); if(!f.hidden){var i=f.querySelector('input'); i.value='10'; i.dispatchEvent(new Event('input',{bubbles:true}));} return true})()`);
+    await click('#sheet [data-add="1"]');
+    await click('#sheet [data-ok]');
+  },
 };
 
 /** The order on the stale computer screen is refused: message, nothing changed on the server, screen refreshed. */
@@ -147,7 +154,7 @@ async function expectRefused(key, act, realState) {
 
 const reasonOf = async () => (await phoneBoard()).pauseReasons[0];
 
-for (const act of ['nextStage', 'pause', 'finish', 'updateStage']) {
+for (const act of ['nextStage', 'pause', 'finish', 'updateStage', 'progress']) {
   await step('пауза на телефоні → «' + act + '» на комп\'ютері: відмова, нічого не змінено', async () => {
     const key = await desktopWithActive();
     const st = await orderState(key);
@@ -158,7 +165,7 @@ for (const act of ['nextStage', 'pause', 'finish', 'updateStage']) {
   });
 }
 
-for (const act of ['nextStage', 'pause', 'finish', 'updateStage']) {
+for (const act of ['nextStage', 'pause', 'finish', 'updateStage', 'progress']) {
   await step('завершено на телефоні → «' + act + '» на комп\'ютері: відмова', async () => {
     const key = await desktopWithActive();
     const r = await api('finish', { order_key: key, expected: { state: 'in_progress' }, client_action_id: aid() }, PHONE);

@@ -11,7 +11,7 @@ var SCHEMA = {
     ['description', 't'], ['manager', 't'], ['accepted_date', 't'], ['deadline', 't'],
     ['state', 't'], ['journal_closed', 'b'], ['started_at', 't'], ['finished_at', 't'],
     ['current_stage_id', 't'], ['work_sec', 'n'], ['wait_sec', 'n'], ['stages_count', 'n'],
-    ['worker', 't'], ['current_worker_login', 't'], ['run_id', 't']
+    ['worker', 't'], ['current_worker_login', 't'], ['run_id', 't'], ['qty_total', 'n'], ['qty_done', 'n']
   ],
   Stages: [
     ['stage_id', 't'], ['order_key', 't'], ['seq', 'n'], ['stage_type', 't'], ['custom_text', 't'],
@@ -21,6 +21,11 @@ var SCHEMA = {
     ['pause_id', 't'], ['order_key', 't'], ['stage_id', 't'], ['reason', 't'], ['custom_reason', 't'],
     ['started_at', 't'], ['ended_at', 't'], ['duration_sec', 'n'], ['worker', 't'], ['resumed_by', 't'], ['run_id', 't']
   ],
+  // Partial readiness (Progress.gs): one row per mark; Orders.qty_total / qty_done follow it.
+  Progress: [
+    ['progress_id', 't'], ['order_key', 't'], ['run_id', 't'], ['delta', 'n'], ['total_after', 'n'], ['qty_total', 'n'],
+    ['at', 't'], ['worker', 't'], ['note', 't']
+  ],
   StageTypes: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   PauseReasons: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   Users: [['login', 't'], ['password_hash', 't'], ['salt', 't'], ['name', 't'], ['role', 't'], ['active', 'b'],
@@ -29,6 +34,12 @@ var SCHEMA = {
   Perf: [['ts', 't'], ['login', 't'], ['kind', 't'], ['ms', 'n'], ['note', 't']],
   AuditLog: [['ts', 't'], ['login', 't'], ['name', 't'], ['action', 't'], ['object', 't'], ['before', 't'], ['after', 't'], ['reason', 't']]
 };
+
+/**
+ * Columns added later that the server can live without until setup() adds them (the app keeps working
+ * right after an update; only the new feature asks for setup()).
+ */
+var OPTIONAL_COLUMNS = { Orders: ['qty_total', 'qty_done'] };
 
 var DEFAULT_STAGE_TYPES = [
   'Поклейка плівки', 'Поклейка бортів плівкою', 'Приклеювання бортів', 'Нарізання конструкції',
@@ -224,7 +235,9 @@ function rememberRows_(name, n) {
 
 function tableFromValues_(name, sh, headerRow, dataRows, firstRowNum, lastRow) {
   var headers = headerRow.map(function (h) { return String(h).trim(); });
-  var missing = (SCHEMA[name] || []).map(function (c) { return c[0]; }).filter(function (c) { return headers.indexOf(c) < 0; });
+  var optional = OPTIONAL_COLUMNS[name] || [];
+  var missing = (SCHEMA[name] || []).map(function (c) { return c[0]; })
+    .filter(function (c) { return headers.indexOf(c) < 0 && optional.indexOf(c) < 0; });
   if (missing.length) fail_('server', 'На аркуші «' + name + '» немає стовпців ' + missing.join(', ') + '. Запустіть «Постобробка → Налаштувати аркуші (setup)».');
   var rows = [];
   for (var i = 0; i < dataRows.length; i++) {
@@ -530,8 +543,10 @@ function resetOrder_(key) {
   if (!/^[^/]+\/\S+$/.test(key)) throw new Error('Ключ замовлення має вигляд 2026-12/Д41.');
   return withLock_(function () {
     var res = {};
-    ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
-      res[name] = deleteRowsWhere_(name, function (r) { return r.order_key === key; });
+    ['Progress', 'Pauses', 'Stages', 'Orders'].forEach(function (name) {
+      if (name === 'Progress' && !hasProgressSheet_()) return;
+      var n = deleteRowsWhere_(name, function (r) { return r.order_key === key; });
+      if (name !== 'Progress' || n) res[name] = n; // Progress only when the order counted pieces
     });
     Logger.log('Скинуто ' + key + ': ' + JSON.stringify(res));
     return res;

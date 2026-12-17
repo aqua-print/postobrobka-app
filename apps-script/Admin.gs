@@ -547,6 +547,9 @@ function adminOrderView_(db, key) {
       return { id: p.pause_id, stage_id: p.stage_id, name: pauseName_(p), started_at: p.started_at, ended_at: p.ended_at, open: !p.ended_at,
         sec: secBetween_(p.started_at, p.ended_at || now), worker: p.worker, resumed_by: p.resumed_by };
     }),
+    qty_total: num_(o.qty_total) || 0,
+    qty_done: num_(o.qty_done) || 0,
+    progress: progressView_(orderProgress_(db, o)),
     longHours: warn / 3600,
     serverTime: now
   };

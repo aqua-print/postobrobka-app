@@ -18,7 +18,7 @@ var DEMO_PREFIX = 'demo-';
 var DEMO_MONTH = '2026-12';
 var DEMO_FIRST = 901;
 var DEMO_COUNT = 25;
-var DEMO_SHEETS = ['Pauses', 'Stages', 'Orders'];
+var DEMO_SHEETS = ['Progress', 'Pauses', 'Stages', 'Orders'];
 
 function isDemoRow_(sheetName, r) {
   if (DEMO_SHEETS.indexOf(sheetName) < 0) return false;
@@ -96,7 +96,7 @@ function clearDemoData() {
     assertNonDemoUntouched_(before, 'clearDemoData');
     return r;
   });
-  var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses;
+  var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses + ', Progress: ' + res.Progress;
   Logger.log('clearDemoData: видалено — ' + text + '. Справжні рядки не змінено.');
   demoAlert_('Демо-дані видалено', 'Видалено — ' + text + '.\nСправжні рядки не змінено.');
   return res;
@@ -189,7 +189,8 @@ function buildDemoRows_(workers, stageTypes, reasons) {
   days.forEach(function (d, i) { for (var k = 0; k < perDay[i]; k++) finishDay.push(d); });
 
   function dd(n) { return (n < 10 ? '0' : '') + n; }
-  var out = { orders: [], stages: [], pauses: [] };
+  var out = { orders: [], stages: [], pauses: [], progress: [] };
+  var corrected = false;
   var otherUsed = 0, handovers = 0;
   var WORK_START = 9 * 60, WORK_END = 18 * 60;
 
@@ -251,6 +252,33 @@ function buildDemoRows_(workers, stageTypes, reasons) {
       manager: 'демо', accepted_date: dd(Math.max(1, startDay - 1)) + '.12.2026', deadline: dd(Math.min(31, fDay + 2)) + '.12.2026',
       state: 'done', journal_closed: false, started_at: firstStart, finished_at: lastEnd, current_stage_id: '',
       work_sec: 0, wait_sec: 0, stages_count: 0, worker: worker.name, current_worker_login: '', run_id: run });
+
+    // Pieces: orders whose item names a count («таблички цін, 120 шт») get marks after their stages; all done at the end.
+    var m = String(spec[1]).match(/(\d+)\s*шт/);
+    var qty = m ? Number(m[1]) : 0;
+    if (qty >= 2) {
+      var runStages = out.stages.filter(function (x) { return x.run_id === run; });
+      var marks = Math.min(runStages.length, qty, 3);
+      var left = qty, made = 0;
+      runStages.slice(runStages.length - marks).forEach(function (s, i) {
+        var last = i === marks - 1;
+        var d = last ? left : Math.max(1, Math.round(qty / marks) + between(-1, 1));
+        if (d > left) d = left;
+        var note = '';
+        if (!corrected && !last && qty >= 15) {
+          // Once: a wrong mark and its correction (−N with a note), as happens in real work.
+          out.progress.push({ progress_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, delta: d + 5,
+            total_after: made + d + 5, qty_total: qty, at: s.ended_at, worker: s.worker, note: '' });
+          out.progress.push({ progress_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, delta: -5,
+            total_after: made + d, qty_total: qty, at: s.ended_at, worker: s.worker, note: 'помилково порахував 5 зайвих' });
+          corrected = true;
+        } else {
+          out.progress.push({ progress_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, delta: d,
+            total_after: made + d, qty_total: qty, at: s.ended_at, worker: s.worker, note: note });
+        }
+        made += d; left -= d;
+      });
+    }
   });
   return out;
 }
@@ -333,14 +361,15 @@ function seedDemoData() {
     rows.orders.forEach(function (o) { appendRow_(db.t('Orders'), o); });
     rows.stages.forEach(function (s) { appendRow_(db.t('Stages'), s); });
     rows.pauses.forEach(function (p) { appendRow_(db.t('Pauses'), p); });
+    rows.progress.forEach(function (p) { appendRow_(db.t('Progress'), p); });
     rows.orders.forEach(function (o) { recalc_(db, o.order_key); }); // the same totals code as for real orders
     db.commit();
     SpreadsheetApp.flush();
     assertNonDemoUntouched_(before, 'seedDemoData');
-    return { removed: removed, Orders: rows.orders.length, Stages: rows.stages.length, Pauses: rows.pauses.length,
+    return { removed: removed, Orders: rows.orders.length, Stages: rows.stages.length, Pauses: rows.pauses.length, Progress: rows.progress.length,
       workers: workers.map(function (w) { return w.name; }) };
   });
-  var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses +
+  var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses + ', Progress: ' + res.Progress +
     (res.removed.Orders ? ' (старі демо прибрано: ' + res.removed.Orders + ' замовлень)' : '') +
     '. Працівники: ' + res.workers.join(', ') + '.';
   Logger.log('seedDemoData: додано — ' + text);

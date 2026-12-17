@@ -168,6 +168,67 @@ await step('Почати інше (Д31)', async () => {
   assert(!(await text('#available-list')).includes('Д31'), 'Д31 зник із доступних');
 });
 
+const typeIn = (sel, v) => ev(`(function(){var e=document.querySelector(${JSON.stringify(sel)}); e.value=${JSON.stringify(String(v))}; e.dispatchEvent(new Event('input',{bubbles:true})); return true;})()`);
+await step('Готово частину: спершу «усього», +5 одразу на картці, таймер і стан ті самі, один виклик', async () => {
+  assert(await ev(`!!document.querySelector('.paused [data-act=part]')`), 'кнопка є і на картці «На паузі»');
+  const stageBefore = await text('.timer-box__stage');
+  await click('#sec-active [data-act=part]');
+  await waitFor(sheetOpen, 'вікно');
+  assert((await text('#sheet-title')) === 'Готово частину', await text('#sheet-title'));
+  assert(await ev(`!document.querySelector('#sheet [data-total-field]').hidden && document.querySelector('#sheet [data-ok]').disabled`), 'спершу «Скільки всього штук?»');
+  await typeIn('#sheet [data-total]', '10');
+  await click('#sheet [data-add="5"]');
+  assert((await text('#sheet [data-ok]')) === 'Зберегти · стане 5/10', await text('#sheet [data-ok]'));
+  assert((await text('#sheet [data-rest]')) === 'усе, що лишилось (10)', await text('#sheet [data-rest]'));
+  await typeIn('#sheet [data-n]', '11');
+  assert(await ev(`document.querySelector('#sheet [data-ok]').disabled`) && (await text('#sheet [data-err]')).includes('лишилось 10'), 'понад Y: ' + await text('#sheet [data-err]'));
+  await typeIn('#sheet [data-n]', '5');
+  await setDelay(1500);
+  await calls(true);
+  const dt = await ev(`(function(){var t=performance.now(); document.querySelector('#sheet [data-ok]').click();
+    return document.getElementById('sheet-root').hidden && (document.querySelector('#sec-active .qty__text')||{}).textContent === '5/10 шт · 50%' ? performance.now()-t : -1;})()`);
+  assert(dt >= 0 && dt < 100, 'одразу на картці (мс): ' + dt);
+  assert(await ev(`!!document.querySelector('#sec-active .timer')`) && (await text('.timer-box__stage')) === stageBefore, 'таймер іде, етап той самий');
+  await waitFor(`!document.body.classList.contains('is-pending')`, 'збережено', 6000);
+  await setDelay(400);
+  await sleep(200);
+  const c = (await calls(true)).filter((x) => x !== 'perf.log');
+  assert(c.join(',') === 'progress', 'виклики: ' + c.join(','));
+  assert((await text('#sec-active .qty__text')) === '5/10 шт · 50%', await text('#sec-active .qty__text'));
+  assert(await ev(`!document.querySelector('#sec-active .qty__hist').open`), 'історія згорнута');
+  await click('#sec-active .qty__hist summary');
+  assert((await text('#sec-active .qty__row')).includes('+5') && (await text('#sec-active .qty__row')).includes('Іван'), 'історія: ' + await text('#sec-active .qty__row'));
+});
+
+await step('Готово частину: −N лише з приміткою; «усе, що лишилось» → «Завершити замовлення?» → «Пізніше»', async () => {
+  await click('#sec-active [data-act=part]');
+  await waitFor(sheetOpen, 'вікно');
+  assert(await ev(`document.querySelector('#sheet [data-total-field]').hidden`) && (await text('#sheet [data-total-view]')).includes('Усього: 10'), 'усього вже задано, «змінити»');
+  await click('#sheet [data-minus]');
+  await typeIn('#sheet [data-n]', '2');
+  assert(await ev(`document.querySelector('#sheet [data-ok]').disabled`), '−N без примітки — не можна');
+  assert((await text('#sheet [data-err]')).includes('примітці'), await text('#sheet [data-err]'));
+  await typeIn('#sheet [data-n]', '9');
+  assert((await text('#sheet [data-err]')).includes('менше 0'), 'нижче 0: ' + await text('#sheet [data-err]'));
+  await typeIn('#sheet [data-n]', '2');
+  await typeIn('#sheet [data-note]', 'порахував двічі');
+  assert((await text('#sheet [data-ok]')) === 'Зберегти · стане 3/10', await text('#sheet [data-ok]'));
+  await click('#sheet [data-ok]');
+  await waitFor(sheetClosed, 'збережено');
+  assert((await text('#sec-active .qty__text')) === '3/10 шт · 30%', await text('#sec-active .qty__text'));
+  assert((await text('#sec-active .qty__hist')).includes('−2') && (await text('#sec-active .qty__hist')).includes('порахував двічі'), 'історія з −2 і приміткою');
+  // all that is left
+  await click('#sec-active [data-act=part]');
+  await waitFor(sheetOpen, 'вікно');
+  await click('#sheet [data-rest]');
+  assert((await text('#sheet [data-ok]')) === 'Зберегти · стане 10/10', await text('#sheet [data-ok]'));
+  await click('#sheet [data-ok]');
+  await waitFor(`${sheetOpen} && (document.getElementById('sheet-title')||{}).textContent === 'Усі 10 з 10 готово. Завершити замовлення?'`, 'пропозиція завершити', 8000);
+  await clickText('#sheet button', 'Пізніше');
+  await waitFor(sheetClosed, 'закрилось');
+  assert((await text('#sec-active .order-title')).includes('Д31') && (await text('#sec-active .qty__text')) === '10/10 шт · 100%', 'Д31 і далі в роботі, 10/10');
+});
+
 await step('Продовжити чуже (Д17), коли Д31 у роботі → «Вже є активне» → пауза Д31 і продовжити Д17', async () => {
   await ev(`[].filter.call(document.querySelectorAll('.paused'), function(c){return c.textContent.indexOf('Д17')>=0})[0].querySelector('[data-act=resume]').click(); true`);
   await waitFor(sheetOpen, 'вікно «Зараз у роботі»');

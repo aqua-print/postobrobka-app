@@ -135,6 +135,7 @@ function apiGetStats_(req, session) {
     return ia - ib || a.type.localeCompare(b.type, 'uk');
   });
 
+  var progByRun = progressByRun_(db, anyQty_(donePeriod));
   var list = donePeriod.slice().sort(function (a, b) { return String(b.finished_at).localeCompare(String(a.finished_at)); })
     .map(function (o) {
       var rk = runKey_(o);
@@ -142,7 +143,8 @@ function apiGetStats_(req, session) {
         order_key: o.order_key, number: o.number, client: o.client, item: o.item, month: o.month,
         stages: num_(o.stages_count), workSec: num_(o.work_sec), waitSec: num_(o.wait_sec),
         startedAt: o.started_at, finishedAt: o.finished_at, worker: o.worker,
-        timeline: timeline_(stagesByRun[rk] || [], pausesByRun[rk] || [])
+        qtyTotal: num_(o.qty_total) || 0, qtyDone: num_(o.qty_done) || 0,
+        timeline: timeline_(stagesByRun[rk] || [], pausesByRun[rk] || [], progByRun[rk] || [])
       };
     });
 
@@ -189,7 +191,7 @@ function apiGetStats_(req, session) {
  * Chronological steps of one run: stages split by their pauses into sub-intervals,
  * pauses as separate steps between the parts.
  */
-function timeline_(stages, pauses) {
+function timeline_(stages, pauses, progress) {
   var out = [];
   stages.slice().sort(bySeq_).forEach(function (s) {
     if (!s.started_at) return;
@@ -217,8 +219,15 @@ function timeline_(stages, pauses) {
     var to = p.ended_at || nowIso_();
     out.push({ kind: 'pause', name: pauseName_(p), from: p.started_at, to: to, sec: secBetween_(p.started_at, to), worker: p.worker });
   });
+  // Marks of pieces done: points in time between the stages (no duration).
+  (progress || []).forEach(function (r) {
+    if (!r.at) return;
+    out.push({ kind: 'progress', from: r.at, to: r.at, sec: 0, delta: num_(r.delta), totalAfter: num_(r.total_after),
+      qtyTotal: num_(r.qty_total), worker: r.worker, note: str_(r.note) });
+  });
+  var rank = { stage: 0, progress: 1, pause: 2 };
   return out.sort(function (a, b) {
-    return String(a.from).localeCompare(String(b.from)) || (a.kind === 'pause' ? 1 : -1);
+    return String(a.from).localeCompare(String(b.from)) || rank[a.kind] - rank[b.kind];
   });
 }
 
@@ -251,6 +260,7 @@ function currentWork_(db, now, today) {
     var j = journal.orders[key];
     var it = currentItem_(key, o.month, o.number, o.client, o.item, j ? j.deadline : o.deadline,
       (j && j.deadline_iso) || v.deadline_iso, o.state, today);
+    if (v.qty_total > 0) { it.qty_total = v.qty_total; it.qty_done = v.qty_done; }
     if (o.state === 'in_progress' && v.stage) {
       it.worker = v.stage.worker || o.worker;
       it.stage = v.stage.name;

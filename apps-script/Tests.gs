@@ -35,7 +35,7 @@ function assertEq_(actual, expected, msg) {
   if (actual !== expected) throw new Error('ТЕСТ НЕ ПРОЙДЕНО: ' + msg + ' — очікувалось ' + JSON.stringify(expected) + ', отримано ' + JSON.stringify(actual));
 }
 
-var CORE_TESTS = ['testPure', 'testJournal', 'testAuth', 'testScenario', 'testStats', 'testNewJournal'];
+var CORE_TESTS = ['testPure', 'testJournal', 'testAuth', 'testScenario', 'testStats', 'testNewJournal', 'testProgress'];
 var ADMIN_TESTS = ['testConflicts', 'testAdmin'];
 var DEMO_TESTS = ['testDemo']; // separate: runTestsAdmin alone takes ~4.5 min of the 6
 var TEST_BUDGET_MS = 4 * 60 * 1000; // a new test does not start after this: Google stops a run at 6 min
@@ -86,7 +86,7 @@ function runTestGroup_(groupName, names) {
 
 var TEST_USER_PREFIX = 'test_';
 var TEST_KEY_PREFIX = 'TEST/';
-var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses', 'StageTypes', 'PauseReasons', 'AuditLog', 'Settings'];
+var GUARDED_SHEETS = ['Users', 'Orders', 'Stages', 'Pauses', 'Progress', 'StageTypes', 'PauseReasons', 'AuditLog', 'Settings'];
 var TEST_ITEM_PREFIX = 'TEST ';
 
 function isTestRow_(sheetName, obj) {
@@ -308,7 +308,8 @@ function removeTestUsers_(logins) {
 /** Видаляє рядки TEST/… з Orders, Stages, Pauses. Інших рядків не чіпає. Повертає {аркуш: скільки}. */
 function cleanupTestOrders_() {
   var out = {};
-  ['Pauses', 'Stages', 'Orders'].forEach(function (name) {
+  ['Progress', 'Pauses', 'Stages', 'Orders'].forEach(function (name) {
+    if (name === 'Progress' && !hasProgressSheet_()) return;
     out[name] = deleteTestRows_(name, function (r) { return String(r.order_key).indexOf(TEST_KEY_PREFIX) === 0; });
   });
   return out;
@@ -721,6 +722,141 @@ function testScenarioBody_() {
  * Two devices of one worker (and another worker): an action from a stale screen must be refused with bad_state
  * and must change nothing. «Phone» acts first, «computer» still shows the old state (expected = what it saw).
  */
+/** Partial readiness: limits, −N with a note, X = Y, rights, expected-state conflicts, history, getStats, admin fix. */
+function testProgress() {
+  guarded_('testProgress', testProgressBody_);
+}
+
+function testProgressBody_() {
+  var K = 'TEST/Д921', K2 = 'TEST/Д922';
+  var A = { login: 'test_a', name: 'Тест А', role: 'worker' };
+  var B = { login: 'test_b', name: 'Тест Б', role: 'worker' };
+  var M = { login: 'test_m', name: 'Тест Керівник', role: 'manager' };
+  var n = 0;
+  function aid() { return 'test-p-' + Utilities.getUuid() + '-' + (n++); }
+  function call(action, params, who) { return dispatch_(action, params || {}, who); }
+  function ok(r, what) { assert_(r.ok, what + ': ' + (r.error || '') + ' ' + (r.message || '')); return r.data; }
+  function errIs(r, code, what) { assert_(!r.ok && r.error === code, what + ': очікувалась помилка ' + code + ', отримано ' + JSON.stringify(r).slice(0, 300)); return r; }
+  function jrow(key) {
+    return { key: key, month: 'TEST', number: key.split('/')[1], client: 'Тест-клієнт', item: 'таблички', description: '', manager: '',
+      accepted: '', deadline: '', deadline_iso: '2026-12-20', notes: '', status: 'active' };
+  }
+  function exp(o) {
+    var e = { state: o.state };
+    if (o.state === 'in_progress' && o.stage) e.stage_id = o.stage.stage_id;
+    if (o.state === 'paused' && o.pause) e.pause_id = o.pause.pause_id;
+    return e;
+  }
+  function prog(who, o, delta, extra) {
+    return call('progress', Object.assign({ order_key: o.order_key, delta: delta, expected: exp(o), client_action_id: aid() }, extra || {}), who);
+  }
+
+  TEST_MODE_ = true;
+  TEST_JOURNAL_ = { orders: {}, currentMonth: 'TEST' };
+  TEST_JOURNAL_.orders[K] = jrow(K);
+  TEST_JOURNAL_.orders[K2] = jrow(K2);
+  cleanupTestOrders_();
+  try {
+    var b = ok(call('getBoard', {}, A), 'getBoard');
+    var type = b.stageTypes[0], reason = b.pauseReasons[0];
+    b = ok(call('start', { order_key: K, stage_type: type, client_action_id: aid() }, A), 'start');
+    var a = b.active;
+    assertEq_(a.qty_total + '/' + a.qty_done, '0/0', 'спочатку кількість не задано');
+
+    // Validation
+    errIs(prog(A, a, 5), 'validation', 'без «усього» — спершу кількість');
+    errIs(call('progress', { order_key: K, delta: 1, qty_total: 10, client_action_id: aid() }, A), 'validation', 'без expected');
+    errIs(prog(A, a, 1.5, { qty_total: 10 }), 'validation', 'не ціле');
+    errIs(prog(A, a, 1, { qty_total: 0 }), 'validation', 'усього 0');
+    errIs(prog(A, a, 11, { qty_total: 10 }), 'validation', 'більше ніж усього');
+    errIs(prog(B, a, 1, { qty_total: 10 }), 'bad_state', 'чуже замовлення в роботі');
+    errIs(prog(A, a, -1, { qty_total: 10, note: 'помилка' }), 'validation', 'нижче 0');
+
+    // +3 of 10; the timer and the state stay
+    var stageId = a.stage.stage_id;
+    b = ok(prog(A, a, 3, { qty_total: 10, note: 'перша партія' }), '+3');
+    a = b.active;
+    assertEq_(a.state + '|' + a.stage.stage_id + '|' + a.qty_done + '/' + a.qty_total, 'in_progress|' + stageId + '|3/10', 'стан і етап не змінились, 3/10');
+    assertEq_(a.progress.length, 1, 'історія: 1 запис');
+    assertEq_(a.progress[0].delta + '|' + a.progress[0].total_after + '|' + a.progress[0].worker + '|' + a.progress[0].note, '3|3|Тест А|перша партія', 'запис історії');
+    // Same client_action_id: not twice
+    var same = aid();
+    ok(call('progress', { order_key: K, delta: 2, expected: exp(a), client_action_id: same }, A), '+2');
+    b = ok(call('progress', { order_key: K, delta: 2, expected: exp(a), client_action_id: same }, A), 'повтор +2');
+    a = b.active;
+    assertEq_(a.qty_done, 5, 'повтор з тим самим id не додав удруге');
+    // −N needs a note
+    errIs(prog(A, a, -2), 'validation', '−N без примітки');
+    b = ok(prog(A, a, -2, { note: 'порахував двічі' }), '−2 з приміткою');
+    a = b.active;
+    assertEq_(a.qty_done, 3, '−2');
+    // Change of the total: not below what is done
+    errIs(prog(A, a, 0, { qty_total: 2 }), 'validation', 'усього менше за готове');
+    b = ok(prog(A, a, 0, { qty_total: 12 }), 'змінити усього');
+    a = b.active;
+    assertEq_(a.qty_done + '/' + a.qty_total, '3/12', 'усього змінено');
+    errIs(prog(A, a, 0), 'validation', 'нічого не змінено');
+
+    // Paused: any worker may mark; a stale expected is refused
+    var staleA = a;
+    b = ok(call('pause', { order_key: K, reason: reason, expected: exp(a), client_action_id: aid() }, A), 'пауза');
+    var p = b.paused.filter(function (x) { return x.order_key === K; })[0];
+    errIs(prog(A, staleA, 1), 'bad_state', 'expected «в роботі», а вже на паузі');
+    var bB = ok(prog(B, p, 4), 'інший працівник на паузі +4');
+    p = bB.paused.filter(function (x) { return x.order_key === K; })[0];
+    assertEq_(p.state + '|' + p.qty_done, 'paused|7', 'пауза лишилась, 7/12');
+    assertEq_(p.progress[p.progress.length - 1].worker, 'Тест Б', 'хто відмітив');
+    // X = Y
+    bB = ok(prog(B, p, 5), 'усе, що лишилось');
+    p = bB.paused.filter(function (x) { return x.order_key === K; })[0];
+    assertEq_(p.qty_done + '/' + p.qty_total, '12/12', 'X = Y');
+    errIs(prog(B, p, 1), 'validation', 'понад Y');
+    // Finished: no more marks; totals kept
+    b = ok(call('finish', { order_key: K, expected: exp(p), client_action_id: aid() }, B), 'завершити');
+    errIs(prog(A, p, 0, { qty_total: 20 }), 'bad_state', 'завершене — не можна');
+    var row = readTable_('Orders').rows.filter(function (o) { return o.order_key === K; })[0];
+    assertEq_(num_(row.qty_done) + '/' + num_(row.qty_total), '12/12', 'Orders.qty_done / qty_total');
+
+    // getStats: the timeline has the marks between the stages; current block shows pieces
+    b = ok(call('start', { order_key: K2, stage_type: type, client_action_id: aid() }, A), 'start K2');
+    ok(prog(A, b.active, 2, { qty_total: 8 }), 'K2 +2');
+    var today = kyivDay_(nowIso_());
+    var st = ok(call('getStats', { from: addDays_(today, -1), to: today }, M), 'getStats');
+    var oK = st.orders.filter(function (o) { return o.order_key === K; })[0];
+    assert_(oK && oK.qtyDone === 12 && oK.qtyTotal === 12, 'getStats: кількість завершеного');
+    var kinds = oK.timeline.map(function (x) { return x.kind; });
+    assertEq_(kinds.filter(function (k) { return k === 'progress'; }).length, 6, 'усі 6 відміток (+3, +2, −2, зміна «усього», +4, +5) у хронології');
+    var tl = oK.timeline;
+    for (var i = 1; i < tl.length; i++) assert_(tl[i - 1].from <= tl[i].from, 'хронологічно');
+    var cK2 = st.current.items.filter(function (x) { return x.order_key === K2; })[0];
+    assertEq_(cK2.qty_done + '/' + cK2.qty_total, '2/8', '«Зараз у роботі»: X/Y');
+
+    // Admin fix: reason required, bounds, history and «Журнал змін»
+    var ADM = { login: 'test_adm_p', name: 'Тест Адмін', role: 'admin' };
+    var origReq = requireAdmin_;
+    requireAdmin_ = function () {};
+    try {
+      errIs(call('adminFixProgress', { order_key: K, qty_total: 12, qty_done: 10 }, ADM), 'validation', 'без причини');
+      errIs(call('adminFixProgress', { order_key: K, qty_total: 12, qty_done: 13, reason: 'тест' }, ADM), 'validation', 'готово > усього');
+      errIs(call('adminFixProgress', { order_key: K, qty_total: 12, qty_done: 12, reason: 'тест' }, ADM), 'validation', 'нічого не змінено');
+      var v = ok(call('adminFixProgress', { order_key: K, qty_total: 12, qty_done: 10, reason: 'два браковані' }, ADM), 'виправлення');
+      assertEq_(v.qty_done + '/' + v.qty_total, '10/12', 'адмінка: 10/12');
+      var last = v.progress[v.progress.length - 1];
+      assertEq_(last.delta + '|' + last.note + '|' + last.worker, '-2|Виправлення: два браковані|Тест Адмін', 'запис виправлення');
+      var au = readTable_('AuditLog').rows.filter(function (r) { return r.login === 'test_adm_p'; }).pop();
+      assert_(au && au.action === 'Виправлено кількість' && au.before === '12/12 шт' && au.after === '10/12 шт' && au.reason === 'два браковані', 'Журнал змін: ' + JSON.stringify(au));
+    } finally {
+      requireAdmin_ = origReq;
+      deleteTestRows_('AuditLog', function (r) { return r.login === 'test_adm_p'; });
+    }
+    Logger.log('testProgress: OK');
+  } finally {
+    TEST_JOURNAL_ = null;
+    cleanupTestOrders_();
+    TEST_MODE_ = false;
+  }
+}
+
 function testConflicts() {
   guarded_('testConflicts', testConflictsBody_);
 }

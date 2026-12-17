@@ -455,6 +455,15 @@
       case 'finish':
         takeOrder(b, p.order_key);
         return b;
+      case 'progress':
+        o = (b.active && b.active.order_key === p.order_key) ? b.active : b.paused.filter(function (x) { return x.order_key === p.order_key; })[0];
+        if (!o) return b;
+        var total = p.qty_total ? p.qty_total : o.qty_total;
+        var after = (o.qty_done || 0) + (p.delta || 0);
+        o.qty_total = total; o.qty_done = after;
+        o.progress = (o.progress || []).concat([{ id: 'local', at: isoNow(), delta: p.delta || 0, total_after: after, qty_total: total,
+          worker: (S.user || {}).name || '', note: p.note || '' }]);
+        return b;
     }
     return b;
   }
@@ -529,7 +538,9 @@
       '<p class="timer-box__total">усього по замовленню <span data-tick="dur" data-base="' + a.work_sec + '">' + dur(a.work_sec) + '</span></p>' +
       '</div>' +
       '<button type="button" class="btn btn--primary btn--big btn--block" data-act="next" data-key="' + esc(a.order_key) + '">Наступний етап →</button>' +
-      '<div class="btn-row">' +
+      qtyHtml(a) +
+      '<div class="btn-row btn-row--part">' +
+      '<button type="button" class="btn btn-row__wide" data-act="part" data-key="' + esc(a.order_key) + '" aria-label="Готово частину замовлення ' + esc(a.number) + '">Готово частину</button>' +
       '<button type="button" class="btn" data-act="pause" data-key="' + esc(a.order_key) + '"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>Пауза</button>' +
       '<button type="button" class="btn btn--success" data-act="finish" data-key="' + esc(a.order_key) + '" aria-label="Завершити замовлення ' + esc(a.number) + '">✓ Завершити</button>' +
       '</div>';
@@ -541,8 +552,160 @@
     }
     h += '</div></div>';
     $('sec-active').innerHTML = h;
-    var d = $('sec-active').querySelector('details');
+    var d = $('sec-active').querySelector('details.done-stages');
     if (d) d.addEventListener('toggle', function () { S.doneOpen = d.open; });
+    watchHist($('sec-active'));
+  }
+
+  // ---------- Pieces (partial readiness) ----------
+  function pct(o) { return o.qty_total ? Math.round(o.qty_done / o.qty_total * 100) : 0; }
+  /** «X/Y шт · Z%» with a bar, and the collapsed history under it. Nothing while the total is not set. */
+  function qtyHtml(o) {
+    if (!o.qty_total) return '';
+    var hist = (o.progress || []).slice().reverse();
+    var open = S.histOpen && S.histOpen[o.order_key];
+    return '<div class="qty">' +
+      '<p class="qty__text"><b>' + o.qty_done + '/' + o.qty_total + ' шт</b> · ' + pct(o) + '%</p>' +
+      '<div class="qty__bar" role="progressbar" aria-label="Готово штук" aria-valuemin="0" aria-valuemax="' + o.qty_total + '" aria-valuenow="' + o.qty_done + '">' +
+      '<span style="width:' + pct(o) + '%"></span></div>' +
+      (hist.length ? '<details class="qty__hist" data-hist="' + esc(o.order_key) + '"' + (open ? ' open' : '') + '><summary>Історія · ' + hist.length + '</summary>' +
+        hist.map(function (h) {
+          var what = h.delta ? (h.delta > 0 ? '+' : '−') + Math.abs(h.delta) : 'усього ' + h.qty_total;
+          return '<div class="qty__row"><span class="qty__when">' + hhmm(h.at) + (ddmm(h.at) !== ddmm(isoNow()) ? ' ' + ddmm(h.at) : '') + '</span>' +
+            '<span class="qty__what' + (h.delta < 0 ? ' qty__what--minus' : '') + '">' + what + '</span>' +
+            '<span class="qty__who">' + esc(h.worker || '') + (h.note ? ' · «' + esc(h.note) + '»' : '') + '</span>' +
+            '<span class="qty__after">' + h.total_after + '/' + h.qty_total + '</span></div>';
+        }).join('') + '</details>' : '') +
+      '</div>';
+  }
+  function watchHist(root) {
+    root.querySelectorAll('[data-hist]').forEach(function (d) {
+      d.addEventListener('toggle', function () { S.histOpen = S.histOpen || {}; S.histOpen[d.getAttribute('data-hist')] = d.open; });
+    });
+  }
+
+  /**
+   * «Готово частину»: the total first if it is not set (can be changed later), then +N (quick +1 / +5 / +10 /
+   * «усе, що лишилось»), or −N with a note to fix a mistake. Never leaves 0…Y. The timer and the state stay.
+   */
+  function openPartSheet(key) {
+    var o = findOrder(key);
+    if (!o) return;
+    var expected = expectedOf(o);
+    var actionId = Api.uuid();
+    var hasTotal = o.qty_total > 0;
+    var done0 = o.qty_done || 0;
+    var minus = false;
+    openSheet(
+      '<p class="sheet__ctx">' + esc(o.number) + ' · ' + esc(o.client) + (o.item ? ' · ' + esc(o.item) : '') + '</p>' +
+      '<h2 id="sheet-title" class="sheet__title">Готово частину</h2>' +
+      '<div data-total-view' + (hasTotal ? '' : ' hidden') + ' class="part__total">Усього: <b data-total-text>' + (o.qty_total || '') + '</b> шт · готово ' + done0 +
+        ' <button type="button" class="link-btn" data-change-total>змінити</button></div>' +
+      '<label class="field" data-total-field' + (hasTotal ? ' hidden' : '') + '><span class="field__label">Скільки всього штук? *</span>' +
+        '<input class="input" data-total type="number" inputmode="numeric" min="1" step="1" value="' + (o.qty_total || '') + '"' + (hasTotal ? '' : ' autofocus') + '></label>' +
+      '<label class="field"><span class="field__label" data-n-label>Скільки готово зараз?</span>' +
+        '<input class="input" data-n type="number" inputmode="numeric" min="0" step="1" placeholder="0"' + (hasTotal ? ' autofocus' : '') + '></label>' +
+      '<div class="chips part__quick" role="group" aria-label="Швидко додати">' +
+        '<button type="button" class="chip" data-add="1">+1</button><button type="button" class="chip" data-add="5">+5</button>' +
+        '<button type="button" class="chip" data-add="10">+10</button><button type="button" class="chip" data-rest>усе, що лишилось</button></div>' +
+      '<p class="part__minus"><button type="button" class="link-btn" data-minus>виправити помилку (−N)</button></p>' +
+      '<label class="field"><span class="field__label" data-note-label>Примітка</span>' +
+        '<input class="input" data-note maxlength="300" placeholder="необов\'язково"></label>' +
+      '<p class="sheet__note">Таймер не зупиняється, замовлення лишається там, де було.</p>' +
+      '<p class="part__err" data-err role="alert" hidden></p>' +
+      '<div class="sheet__actions">' +
+      '<button type="button" class="btn btn--primary btn--big btn--block" data-ok disabled>Зберегти</button>' +
+      '<button type="button" class="btn btn--ghost btn--block" data-close>Скасувати</button></div>',
+      function (el) {
+        var tIn = el.querySelector('[data-total]'), nIn = el.querySelector('[data-n]'), note = el.querySelector('[data-note]');
+        var ok = el.querySelector('[data-ok]'), err = el.querySelector('[data-err]');
+        function intOf(v) { v = String(v).trim(); return /^\d+$/.test(v) ? Number(v) : (v === '' ? 0 : NaN); }
+        function state() {
+          var total = intOf(tIn.value), n = intOf(nIn.value);
+          var delta = minus ? -n : n;
+          var after = done0 + delta;
+          var msg = '';
+          if (!(total > 0)) msg = 'Вкажіть, скільки всього штук (ціле число більше 0).';
+          else if (isNaN(n)) msg = 'Кількість — ціле число.';
+          else if (after < 0) msg = 'Готово не може бути менше 0: зараз ' + done0 + '.';
+          else if (after > total) msg = total < done0 && !n ? 'Усього не може бути менше, ніж уже готово (' + done0 + ').' : 'Більше, ніж усього: лишилось ' + Math.max(0, total - done0) + '.';
+          else if (!delta && total === o.qty_total) msg = '-';
+          else if (minus && note.value.trim().length < 3) msg = 'Для −N напишіть у примітці, що виправляєте.';
+          return { total: total, delta: delta, after: after, msg: msg };
+        }
+        function update() {
+          var s = state();
+          var rest = s.total > 0 ? Math.max(0, s.total - done0) : 0;
+          el.querySelector('[data-rest]').textContent = 'усе, що лишилось' + (s.total > 0 ? ' (' + rest + ')' : '');
+          el.querySelector('[data-rest]').disabled = minus || !(s.total > 0) || !rest;
+          ok.disabled = !!s.msg;
+          ok.textContent = s.total > 0 && !isNaN(s.after) && s.after >= 0 && s.after <= s.total ? 'Зберегти · стане ' + s.after + '/' + s.total : 'Зберегти';
+          err.hidden = !s.msg || s.msg === '-' || (nIn.value === '' && tIn.value === '' );
+          err.textContent = s.msg === '-' ? '' : s.msg;
+        }
+        el.querySelector('[data-change-total]').addEventListener('click', function () {
+          el.querySelector('[data-total-view]').hidden = true;
+          el.querySelector('[data-total-field]').hidden = false;
+          tIn.focus(); tIn.select();
+        });
+        el.querySelectorAll('[data-add]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            nIn.value = (intOf(nIn.value) || 0) + Number(b.getAttribute('data-add'));
+            update();
+          });
+        });
+        el.querySelector('[data-rest]').addEventListener('click', function () {
+          var t = intOf(tIn.value);
+          if (t > 0) nIn.value = Math.max(0, t - done0);
+          update();
+        });
+        el.querySelector('[data-minus]').addEventListener('click', function () {
+          minus = !minus;
+          el.querySelector('[data-n-label]').textContent = minus ? 'Скільки відняти (виправлення)?' : 'Скільки готово зараз?';
+          el.querySelector('[data-minus]').textContent = minus ? 'ні, додати (+N)' : 'виправити помилку (−N)';
+          el.querySelector('[data-note-label]').textContent = minus ? 'Що виправляєте? *' : 'Примітка';
+          note.placeholder = minus ? 'напр. «порахував двічі»' : 'необов\'язково';
+          el.classList.toggle('part--minus', minus);
+          el.querySelectorAll('[data-add]').forEach(function (b) { b.textContent = (minus ? '−' : '+') + b.getAttribute('data-add'); });
+          nIn.focus();
+          update();
+        });
+        [tIn, nIn, note].forEach(function (i) { i.addEventListener('input', update); });
+        update();
+        ok.addEventListener('click', function () {
+          if (S.pending) return;
+          var s = state();
+          if (s.msg) return;
+          var params = { order_key: key, delta: s.delta, note: note.value.trim(), expected: expected, client_action_id: actionId };
+          if (s.total !== o.qty_total) params.qty_total = s.total;
+          runSteps([{ action: 'progress', params: params }], {
+            done: function () {
+              var x = findOrder(key);
+              if (x && x.qty_total && x.qty_done === x.qty_total && s.delta > 0) offerFinish(key);
+            }
+          });
+        });
+      });
+  }
+
+  /** All Y of Y done: offer to finish right away. */
+  function offerFinish(key) {
+    var o = findOrder(key);
+    if (!o || S.sheet) return;
+    openSheet(
+      '<p class="sheet__ctx">' + esc(o.number) + ' · ' + esc(o.client) + '</p>' +
+      '<h2 id="sheet-title" class="sheet__title">Усі ' + o.qty_total + ' з ' + o.qty_total + ' готово. Завершити замовлення?</h2>' +
+      '<div class="sheet__actions">' +
+      '<button type="button" class="btn btn--success btn--big btn--block" data-ok>✓ Завершити ' + esc(o.number) + '</button>' +
+      '<button type="button" class="btn btn--ghost btn--block" data-close>Пізніше</button></div>',
+      function (el) {
+        el.querySelector('[data-ok]').addEventListener('click', function () {
+          if (S.pending) return;
+          var x = findOrder(key);
+          if (!x) { closeSheet(true); return; }
+          runSteps([{ action: 'finish', params: { order_key: key, expected: expectedOf(x), client_action_id: Api.uuid() } }]);
+        });
+      });
   }
 
   function renderPaused() {
@@ -560,11 +723,14 @@
           (sub ? '<p class="order-sub">' + esc(sub) + '</p>' : '') +
           badgesHtml(o) +
           '<p class="paused__wait">чекає <span data-tick="dur" data-base="' + (p ? p.wait_sec : 0) + '">' + dur(p ? p.wait_sec : 0) + '</span></p>' +
-          '<div class="btn-row">' +
+          qtyHtml(o) +
+          '<div class="btn-row btn-row--part">' +
+          '<button type="button" class="btn btn-row__wide" data-act="part" data-key="' + esc(o.order_key) + '" aria-label="Готово частину замовлення ' + esc(o.number) + '">Готово частину</button>' +
           '<button type="button" class="btn btn--primary" data-act="resume" data-key="' + esc(o.order_key) + '">▶ Продовжити</button>' +
           '<button type="button" class="btn" data-act="finish" data-key="' + esc(o.order_key) + '" aria-label="Завершити замовлення ' + esc(o.number) + '">Завершити</button>' +
           '</div></div>';
       }).join('');
+    watchHist($('sec-paused'));
   }
 
   function renderAvailable() {
@@ -951,6 +1117,7 @@
       case 'pause': openPauseSheet(key); break;
       case 'resume': resume(key); break;
       case 'finish': openFinishSheet(key); break;
+      case 'part': openPartSheet(key); break;
       case 'reload-journal': loadBoard(true, b); break;
     }
   }

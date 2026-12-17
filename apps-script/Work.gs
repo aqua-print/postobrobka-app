@@ -61,7 +61,7 @@ function stageWorkSec_(stage, pauses, endIso) {
 
 // ---------- Подання для сайту ----------
 
-function orderView_(o, stages, pauses, now, warnSec) {
+function orderView_(o, stages, pauses, now, warnSec, progress) {
   stages = stages.slice().sort(bySeq_);
   pauses = pauses.slice().sort(byStart_);
   var open = stages.filter(function (s) { return !s.ended_at && s.stage_id === o.current_stage_id; })[0] ||
@@ -79,6 +79,7 @@ function orderView_(o, stages, pauses, now, warnSec) {
     deadline_iso: parseDeadline_(o.deadline, o.month),
     state: o.state, journal_closed: bool_(o.journal_closed), started_at: o.started_at, finished_at: o.finished_at,
     worker: o.worker, stages_count: stages.length, work_sec: work, wait_sec: wait,
+    qty_total: num_(o.qty_total) || 0, qty_done: num_(o.qty_done) || 0, progress: progressView_(progress),
     stage: open ? {
       stage_id: open.stage_id, seq: num_(open.seq), stage_type: open.stage_type, custom_text: open.custom_text,
       name: stageName_(open), comment: open.comment, started_at: open.started_at, worker: open.worker, work_sec: curWork
@@ -108,6 +109,7 @@ function buildBoard_(db, session, journal) {
   var warnHours = Number(getSetting_('long_stage_warn_hours')) || 4;
   var stagesBy = groupByRun_(db.t('Stages').rows);
   var pausesBy = groupByRun_(db.t('Pauses').rows);
+  var progBy = progressByRun_(db, anyQty_(db.t('Orders').rows.filter(function (o) { return o.state !== 'done'; })));
   var known = {};
   var active = null, paused = [];
 
@@ -120,9 +122,9 @@ function buildBoard_(db, session, journal) {
     if (o.state === 'done') return;
     var rk = runKey_(o);
     if (o.state === 'in_progress' && o.current_worker_login === session.login) {
-      if (!active) active = orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600);
+      if (!active) active = orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600, progBy[rk]);
     } else if (o.state === 'paused') {
-      paused.push(orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600));
+      paused.push(orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600, progBy[rk]));
     }
   });
   paused.sort(function (a, b) { return String(a.pause ? a.pause.started_at : '').localeCompare(String(b.pause ? b.pause.started_at : '')); });
@@ -419,7 +421,8 @@ function apiGetOrder_(req, session) {
   var now = nowIso_();
   var stages = orderStages_(db, o);
   var pauses = orderPauses_(db, o);
-  var view = orderView_(o, stages, pauses, now, (Number(getSetting_('long_stage_warn_hours')) || 4) * 3600);
+  var view = orderView_(o, stages, pauses, now, (Number(getSetting_('long_stage_warn_hours')) || 4) * 3600,
+    anyQty_([o]) ? orderProgress_(db, o) : []);
   var pauseViews = pauses.map(function (p) {
     return {
       pause_id: p.pause_id, stage_id: p.stage_id, reason: p.reason, custom_reason: p.custom_reason, name: pauseName_(p),
@@ -585,10 +588,17 @@ function recalc_(db, key) {
   });
 
   var patch = { work_sec: work, wait_sec: wait, stages_count: stages.length };
+  // Pieces (Progress.gs): read only when this order counts them or a mark is being written.
+  if (anyQty_([o]) || db.has('Progress')) {
+    var q = qtyOf_(orderProgress_(db, o));
+    patch.qty_total = q.total;
+    patch.qty_done = q.done;
+  }
   if (o.state === 'done') patch.current_stage_id = '';
   else if (open && !stages.some(function (s) { return s.stage_id === o.current_stage_id && !s.ended_at; })) patch.current_stage_id = open.stage_id;
   updateRow_(O, o, patch);
-  return { order_key: key, state: o.state, work_sec: work, wait_sec: wait, stages_count: stages.length };
+  return { order_key: key, state: o.state, work_sec: work, wait_sec: wait, stages_count: stages.length,
+    qty_total: num_(o.qty_total) || 0, qty_done: num_(o.qty_done) || 0 };
 }
 
 /** Запуск вручну після виправлень у таблиці: recalcOrder('2026-12/Д17'). */
