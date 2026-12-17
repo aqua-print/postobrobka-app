@@ -345,5 +345,27 @@ step('кількість штук: до setup() (старий вигляд та�
   assert(g('setup()').includes('змін немає'), 'повторний setup нічого не змінює');
 });
 
+step('кольори етапів: до setup() (без стовпця color) кольори автоматичні, зміна кольору просить setup(); setup() додає стовпець, дані не чіпає', () => {
+  const S = project.getSheetByName('StageTypes');
+  const ci = S.data[0].map(String).indexOf('color');
+  S.data = S.data.map((r) => r.slice(0, ci));
+  const before = JSON.stringify(S.data);
+  g('clearConfig_()');
+  const colors = JSON.parse(g('JSON.stringify(getConfig_().stageColors)'));
+  assert(colors['Поклейка плівки'] === '#12708C' && colors['Поклейка скотчу'] === '#84B2A4', 'автоматичні кольори: ' + JSON.stringify(colors));
+  const t = post({ action: 'login', login: 'ivan', password: 'pass-Ivan-123', with_board: false }).data.token;
+  const b = post({ action: 'getBoard', token: t });
+  assert(b.ok && b.data.stageColors['Поклейка плівки'] === '#12708C', 'getBoard з кольорами: ' + JSON.stringify(b).slice(0, 200));
+  const r = g(`JSON.stringify((function(){ try { requireAdmin_ = function(){}; return apiAdminListSave_({ kind: 'stages', op: 'color', name: 'Поклейка плівки', color: '#2B4F6B' }, { login: 'x', name: 'x', role: 'admin' }); }
+    catch (e) { return { err: e.message || String(e) }; } })())`);
+  assert(/setup\(\)/.test(r), 'зміна кольору без стовпця — підказка про setup(): ' + r);
+  assert(JSON.stringify(S.data) === before, 'StageTypes не змінено');
+  const log = g('setup()');
+  assert(log.includes('StageTypes: додано стовпець color'), log);
+  assert(JSON.stringify(S.data.slice(1).map((x) => x.slice(0, ci))) === JSON.stringify(JSON.parse(before).slice(1)), 'рядки StageTypes не змінено');
+  g('clearConfig_()');
+  assert(JSON.parse(g('JSON.stringify(getConfig_().stageColors)'))['Поклейка плівки'] === '#12708C', 'після setup() кольори ті самі');
+});
+
 console.log(failed ? `\n${failed} перевірок НЕ пройдено` : '\nУсі локальні перевірки пройдено');
 process.exit(failed ? 1 : 0);

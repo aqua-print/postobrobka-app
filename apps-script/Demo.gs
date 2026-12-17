@@ -134,6 +134,9 @@ var DEMO_STAGE_MIN = {
   'Нарізання конструкції': [20, 60], 'Поклейка діодів': [40, 120], 'Ручна обрізка': [15, 60], 'Поклейка скотчу': [10, 30]
 };
 var DEMO_OTHER = [['Пакування', 10, 25], ['Шліфування країв', 20, 45], ['Пакування', 10, 20]];
+var DEMO_OTHER_TEXTS = ['Монтаж кріплень', 'монтаж кріплень', 'Пакування', 'Фарбування торців', 'Монтаж кріплень ', 'свердління отворів',
+  'Монтаж кріплень', 'Фарбування торців', 'Пакування', 'МОНТАЖ КРІПЛЕНЬ', 'Свердління отворів', 'Фарбування торців', 'Монтаж  кріплень',
+  'Пакування', 'фарбування торців', 'Монтаж кріплень'];
 var DEMO_PAUSES = ['Сохне плівка', 'Сохне клей', 'Чекаємо матеріал', 'Чекаємо замовника'];
 
 /** Clients, items and the stage plan (stage types; «*» — an «Інше» stage). */
@@ -287,6 +290,16 @@ function buildDemoRows_(workers, stageTypes, reasons) {
         made += d; left -= d;
       });
     }
+  });
+  // «Інше» written by hand, with different spelling (case, spaces): the dashboard groups them and the
+  // settings suggest the frequent ones as stages. With the 2 «Пакування» above: Монтаж ×7, Пакування ×5,
+  // Фарбування торців ×4, свердління отворів ×2.
+  var picks = out.stages.filter(function (s, i) { return s.stage_type !== OTHER && i % 5 === 3; });
+  DEMO_OTHER_TEXTS.forEach(function (text, i) {
+    var st = picks[i];
+    if (!st) return;
+    st.stage_type = OTHER;
+    st.custom_text = text;
   });
   return out;
 }

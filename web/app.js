@@ -547,7 +547,7 @@
     if (done.length) {
       h += '<details class="done-stages"' + (S.doneOpen ? ' open' : '') + '><summary>Зроблені етапи · ' + done.length + '</summary>' +
         done.map(function (s) {
-          return '<div class="stage-line"><span>' + s.seq + ' · ' + esc(s.name) + '</span><span class="stage-line__time">' + dur(s.work_sec) + '</span></div>';
+          return '<div class="stage-line"><span>' + stageDot(s) + s.seq + ' · ' + esc(s.name) + '</span><span class="stage-line__time">' + dur(s.work_sec) + '</span></div>';
         }).join('') + '</details>';
     }
     h += '</div></div>';
@@ -560,6 +560,17 @@
   // ---------- Pieces (partial readiness) ----------
   function pct(o) { return o.qty_total ? Math.round(o.qty_done / o.qty_total * 100) : 0; }
   /** «X/Y шт · Z%» with a bar, and the collapsed history under it. Nothing while the total is not set. */
+  // Stage colour (the same as on the dashboard): light value from the server, dark from this map; «Інше» — grey.
+  var DARK_OF = { '#12708C': '#2BB3DD', '#4E9EB6': '#86D0E6', '#2F5F9E': '#5B8FD6', '#7193C6': '#9DB8E4', '#545C9C': '#9095DA',
+    '#3F7F6E': '#5FB39C', '#84B2A4': '#A6D4C6', '#2B4F6B': '#4F7C9E', '#9DBBD9': '#B9CDE6', '#89C3D1': '#B3E2EC' };
+  function stageDot(s) {
+    var colors = (S.board && S.board.stageColors) || {};
+    var map = {};
+    Object.keys(colors).forEach(function (n) { map[n.replace(/\s+/g, ' ').trim().toLowerCase()] = colors[n]; });
+    var c = s.stage_type === 'Інше' ? map[String(s.custom_text || '').replace(/\s+/g, ' ').trim().toLowerCase()] : colors[s.stage_type];
+    return '<span class="sdot' + (c ? '' : ' sdot--other') + '"' + (c ? ' style="--c:' + c + ';--cd:' + (DARK_OF[c] || c) + '"' : '') + ' aria-hidden="true"></span>';
+  }
+
   function qtyHtml(o) {
     if (!o.qty_total) return '';
     var hist = (o.progress || []).slice().reverse();

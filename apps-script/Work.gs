@@ -154,6 +154,7 @@ function buildBoard_(db, session, journal) {
     paused: paused,
     available: available,
     stageTypes: activeList_(db, 'StageTypes'),
+    stageColors: getConfig_().stageColors || {}, // dot before a done stage (light-theme value; the page maps it for dark)
     pauseReasons: activeList_(db, 'PauseReasons'),
     other: OTHER,
     longStageWarnHours: warnHours,

@@ -1029,7 +1029,12 @@ function testDemoBody_() {
     var share = Object.keys(withPause).length / DEMO_COUNT;
     assert_(share > 0.2 && share < 0.45, 'паузи приблизно в третини: ' + share);
     assert_(pauses.some(function (p) { return p.resumed_by && p.resumed_by !== p.worker; }), 'є продовження іншим працівником');
-    assert_(stages.filter(function (s) { return s.stage_type === OTHER && s.custom_text; }).length >= 2, '2–3 етапи «Інше»');
+    var oth = stageTotals_(stages).filter(function (x) { return x.type === OTHER; })[0];
+    var cnt = {};
+    (oth ? oth.other : []).forEach(function (o) { cnt[normText_(o.text)] = o.count; });
+    assert_(cnt['монтаж кріплень'] === 7 && cnt['пакування'] === 5 && cnt['фарбування торців'] === 4 && cnt['свердління отворів'] === 2,
+      '«Інше» в демо (різне написання об\'єднано): ' + JSON.stringify(cnt));
+    assert_(oth.other.filter(function (o) { return normText_(o.text) === 'монтаж кріплень'; })[0].text === 'Монтаж кріплень', 'показано найчастіше написання');
     var names = workers.map(function (u) { return u.name; }).concat(DEMO_WORKER_NAMES);
     assert_(stages.every(function (s) { return names.indexOf(s.worker) >= 0; }), 'етапи — на працівників демо: ' + names.join(', '));
     var used = {};
@@ -1138,6 +1143,88 @@ function testDemoLive_(db, live) {
   var r2 = dispatch_('resume', { order_key: p6.order_key, client_action_id: 'test-demo-' + Utilities.getUuid() }, { login: 'test_demo_x', name: 'Тест', role: 'worker' });
   assert_(!r1.ok && r1.error === 'demo' && !r2.ok && r2.error === 'demo', 'дії з демо відхилено: ' + JSON.stringify([r1, r2]).slice(0, 300));
   assertEq_(q(O(926)).done, 35, 'демо не змінилось');
+}
+
+/**
+ * Stage colours and «Інше» → stage: stable colours, texts grouped without case/spaces, the threshold,
+ * «Додати як етап» without rewriting Stages, and the way back (rename / delete → «Інше» again).
+ */
+function testOtherToStage_(K1, ADM, WRK, call, ok, errIs, auditLast, aid) {
+  // Colours: the 7 default stages get the palette in order; a colour set by hand is kept, the others do not move.
+  var rows = DEFAULT_STAGE_TYPES.map(function (n, i) { return { name: n, active: true, sort: (i + 1) * 10, color: '' }; });
+  var c1 = stageColors_(rows), c2 = stageColors_(rows.slice().reverse());
+  assertEq_(JSON.stringify(c1), JSON.stringify(c2), 'кольори не залежать від порядку рядків аркуша');
+  DEFAULT_STAGE_TYPES.forEach(function (n, i) { assertEq_(c1[n], STAGE_PALETTE[i].hex, 'колір за замовчуванням: ' + n); });
+  var moved = rows.map(function (r, i) { return { name: r.name, active: true, sort: (7 - i) * 10, color: '' }; });
+  DEFAULT_STAGE_TYPES.forEach(function (n) { assertEq_(stageColors_(moved)[n], c1[n], 'порядок у списку не змінює колір: ' + n); });
+  rows.push({ name: 'Новий', active: true, sort: 80, color: '' });
+  assertEq_(stageColors_(rows)['Новий'], STAGE_PALETTE[7].hex, 'новий етап — перший вільний колір');
+  rows[6].color = STAGE_PALETTE[8].hex;
+  var c3 = stageColors_(rows);
+  assert_(c3[rows[6].name] === STAGE_PALETTE[8].hex && c3['Новий'] === STAGE_PALETTE[6].hex && c3[rows[0].name] === STAGE_PALETTE[0].hex, 'вибраний вручну колір: ' + JSON.stringify(c3));
+  assertEq_(paletteHex_('#123456'), '', 'колір не з палітри не приймається');
+
+  // Texts written in «Інше» in different case and spaces are one group; the most frequent spelling is shown.
+  var T = TEST_ITEM_PREFIX + 'шліфування';
+  // «Час по етапах» for this order only: the same code as getStats, without reading every order (time limit).
+  function byStage() {
+    clearConfig_();
+    return { byStage: stageTotals_(readTable_('Stages').rows.filter(function (r) { return r.order_key === K1 && r.ended_at; })) };
+  }
+  ok(call('nextStage', { order_key: K1, stage_type: OTHER, custom_text: '  ' + T.toUpperCase() + ' ', client_action_id: aid() }, WRK), '«Інше» інакшим написанням');
+  ok(call('nextStage', { order_key: K1, stage_type: OTHER, custom_text: T, client_action_id: aid() }, WRK), '«Інше» ще раз');
+  var origMin = otherMin_;
+  try {
+    var sg = ok(call('adminLists', {}, ADM), 'lists').otherSuggest;
+    var g = sg.items.filter(function (x) { return normText_(x.text) === normText_(T); })[0];
+    assert_(g && g.count === 3 && g.text === T && !g.suggest, 'поріг 5: 3 записи ще не пропонуються: ' + JSON.stringify(sg));
+    otherMin_ = function () { return 3; };
+    sg = ok(call('adminLists', {}, ADM), 'lists').otherSuggest;
+    g = sg.items.filter(function (x) { return x.text === T; })[0];
+    assert_(g && g.suggest && g.color === firstFreeColor_(getConfig_().stageColors), 'поріг 3: пропонується з першим вільним кольором: ' + JSON.stringify(g));
+    var st = ok(call('getStats', { from: kyivDay_(nowIso_()), to: kyivDay_(nowIso_()) }, ADM), 'stats');
+    var oth = st.byStage.filter(function (x) { return x.type === OTHER; })[0];
+    assert_(oth && oth.other.some(function (x) { return normText_(x.text) === normText_(T) && x.count === 2 && x.frequent === false; }), '«Інше» в «Час по етапах»: закриті записи разом (2), «часто» — від порогу');
+  } finally { otherMin_ = origMin; }
+  assertEq_(auditLast('Змінено колір етапу'), null, 'ще без змін кольору');
+
+  // «Додати як етап»: a stage type appears (worker list too); Stages rows stay «Інше», statistics count them in it.
+  var before = JSON.stringify(readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; }).map(function (r) { return [r.stage_type, r.custom_text]; }));
+  errIs(call('adminPromote', { kind: 'stages', text: T, color: '#000000' }, ADM), 'validation', 'колір не з палітри', 'палітри');
+  var lists = ok(call('adminPromote', { kind: 'stages', text: T }, ADM), 'Додати як етап');
+  var it = lists.stages.filter(function (x) { return x.name === T; })[0];
+  assert_(it && it.uses === 0 && it.fromOther === 3 && it.color, 'новий етап: зараховано 3 записи «Інше», є колір: ' + JSON.stringify(it));
+  assertEq_(JSON.stringify(readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; }).map(function (r) { return [r.stage_type, r.custom_text]; })), before, 'Stages не переписано');
+  assert_(ok(call('getBoard', {}, WRK), 'board').stageTypes.indexOf(T) >= 0, 'новий етап — у списку працівника');
+  var a = auditLast('Додано етап з «Інше»');
+  assert_(a && a.after.indexOf('зараховано: 3') >= 0, 'AuditLog: додано етап з «Інше»: ' + JSON.stringify(a));
+  assert_(!lists.otherSuggest.items.some(function (x) { return normText_(x.text) === normText_(T); }), 'текст більше не пропонується');
+  var st2 = byStage();
+  var row = st2.byStage.filter(function (x) { return x.type === T; })[0];
+  assert_(row && row.count === 2 && row.color === it.color, '«Час по етапах»: записи «Інше» в новому етапі: ' + JSON.stringify(st2.byStage));
+  assert_(!st2.byStage.some(function (x) { return x.type === OTHER && x.other.some(function (o) { return normText_(o.text) === normText_(T); }); }), 'в «Інше» їх більше немає');
+
+  // Colour: only from the palette; the change is logged.
+  if (getConfig_().stageColorColumn) {
+    errIs(call('adminListSave', { kind: 'stages', op: 'color', name: T, color: '#FF0000' }, ADM), 'validation', 'довільний HEX', 'палітри');
+    lists = ok(call('adminListSave', { kind: 'stages', op: 'color', name: T, color: STAGE_PALETTE[9].hex }, ADM), 'змінити колір');
+    assertEq_(lists.stages.filter(function (x) { return x.name === T; })[0].color, STAGE_PALETTE[9].hex, 'колір збережено');
+    assert_(auditLast('Змінено колір етапу'), 'AuditLog: колір');
+  }
+
+  // Way back: rename → the texts are «Інше» again; rename back → counted again; delete → «Інше».
+  ok(call('adminListSave', { kind: 'stages', op: 'rename', name: T, newName: T + ' 2' }, ADM), 'перейменувати');
+  var st3 = byStage();
+  assert_(st3.byStage.some(function (x) { return x.type === OTHER && x.other.some(function (o) { return normText_(o.text) === normText_(T); }); }), 'після перейменування — знову «Інше»');
+  ok(call('adminListSave', { kind: 'stages', op: 'rename', name: T + ' 2', newName: T }, ADM), 'назву назад');
+  errIs(call('adminListSave', { kind: 'stages', op: 'remove', name: DEFAULT_STAGE_TYPES[0] }, ADM), 'validation', 'етап з історією не видаляється', 'вимкнути');
+  ok(call('adminListSave', { kind: 'stages', op: 'remove', name: T }, ADM), 'видалити етап');
+  assert_(auditLast('Видалено етап'), 'AuditLog: видалено');
+  var st4 = byStage();
+  assert_(st4.byStage.some(function (x) { return x.type === OTHER && x.other.some(function (o) { return normText_(o.text) === normText_(T) && o.count === 2; }); }), 'після видалення — знову «Інше»');
+  assertEq_(JSON.stringify(readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; }).map(function (r) { return [r.stage_type, r.custom_text]; })), before, 'Stages так і не змінювались');
+  // The old «+ До етапів» list now has pause reasons only.
+  assert_(!ok(call('adminLists', {}, ADM), 'lists').custom.some(function (c) { return c.kind === 'stages'; }), '«Вписані вручну» — лише причини пауз');
 }
 
 function testAdmin() {
@@ -1279,8 +1366,10 @@ function testAdminBody_() {
     ok(call('start', { order_key: K1, stage_type: t1, client_action_id: aid() }, WRK), 'етап нового типу');
     sleep();
     ok(call('nextStage', { order_key: K1, stage_type: OTHER, custom_text: TEST_ITEM_PREFIX + 'шліфування', client_action_id: aid() }, WRK), 'етап «Інше»');
+    var colT1 = stageColors_(readTable_('StageTypes').rows)[t1];
     var lists = ok(call('adminListSave', { kind: 'stages', op: 'rename', name: t1, newName: t1b }, ADM), 'перейменувати');
     var item = lists.stages.filter(function (x) { return x.name === t1b; })[0];
+    assertEq_(item.color, colT1, 'перейменований етап зберіг колір');
     assert_(item && item.uses === 1, 'лічильник використань після перейменування: ' + JSON.stringify(item));
     var hist = readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; });
     assertEq_(hist[0].stage_type, t1b, 'історія: Stages.stage_type оновлено');
@@ -1289,12 +1378,7 @@ function testAdminBody_() {
     ok(call('adminListSave', { kind: 'stages', op: 'toggle', name: t1b, active: false }, ADM), 'вимкнути');
     assert_(ok(call('getBoard', {}, WRK), 'board').stageTypes.indexOf(t1b) < 0, 'вимкнене зникло з вибору');
     assertEq_(readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; })[0].stage_type, t1b, 'історія лишилась');
-    var custom = ok(call('adminLists', {}, ADM), 'lists').custom;
-    assert_(custom.some(function (c) { return c.kind === 'stages' && c.text === TEST_ITEM_PREFIX + 'шліфування' && c.count === 1; }), '«Інше» в списку вписаних');
-    lists = ok(call('adminPromote', { kind: 'stages', text: TEST_ITEM_PREFIX + 'шліфування' }, ADM), '+ До етапів');
-    assert_(lists.stages.some(function (x) { return x.name === TEST_ITEM_PREFIX + 'шліфування' && x.uses === 1; }), 'новий пункт з історією');
-    var moved = readTable_('Stages').rows.filter(function (r) { return r.order_key === K1; })[1];
-    assert_(moved.stage_type === TEST_ITEM_PREFIX + 'шліфування' && !moved.custom_text, 'запис перенесено з «Інше»');
+    testOtherToStage_(K1, ADM, WRK, call, ok, errIs, auditLast, aid);
 
     // 6. Fix time: overlaps refused, valid fix recalculates and is logged
     ok(call('finish', { order_key: K1, expected: { state: 'in_progress' }, client_action_id: aid() }, WRK), 'завершити K1');
@@ -1355,6 +1439,8 @@ function testAdminBody_() {
       [{ long_stage_warn_hours: 0 }, 'від 1 до 24'], [{ long_stage_warn_hours: 25 }, 'від 1 до 24'], [{ long_stage_warn_hours: '4,5' }, 'ціле число'],
       [{ long_stage_warn_hours: 4.5 }, 'ціле число'], [{ long_stage_warn_hours: 'abc' }, 'ціле число'], [{ long_stage_warn_hours: '' }, 'ціле число'],
       [{ session_hours: 0 }, 'від 1 до 90'], [{ session_hours: 91 }, 'від 1 до 90'],
+      [{ other_suggest_min: 0 }, 'від 1 до 50'], [{ other_suggest_min: 51 }, 'від 1 до 50'], [{ other_suggest_min: '2,5' }, 'ціле число'],
+      [{ other_suggest_min: 'abc' }, 'ціле число'],
       [{ app_poll_seconds: 9 }, 'від 10 до 300'], [{ app_poll_seconds: 301 }, 'від 10 до 300'], [{ app_poll_seconds: -30 }, 'ціле число'],
       [{ write_back_enabled: 'TRUE' }, 'так або ні'], [{ unknown_key: 1 }, 'Невідомий параметр'],
       // one bad value among good ones: nothing is saved

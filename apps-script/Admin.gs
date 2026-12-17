@@ -287,16 +287,69 @@ function listSheet_(kind) {
 }
 
 function listItems_(L) {
-  var uses = {};
+  var uses = {}, mapped = {};
+  var isStages = L.sheet === 'StageTypes';
+  var map = isStages ? otherMap_() : {};
   readTable_(L.hist).rows.forEach(function (r) {
     if (!visibleKey_(r.order_key)) return;
     var v = str_(r[L.field]);
     uses[v] = (uses[v] || 0) + 1;
+    if (isStages && v === OTHER) { var m = map[normText_(r[L.custom])]; if (m) mapped[m] = (mapped[m] || 0) + 1; }
   });
-  return readTable_(L.sheet).rows
+  var t = readTable_(L.sheet);
+  var colors = isStages ? stageColors_(t.rows) : {};
+  return t.rows
     .filter(function (r) { return str_(r.name) && str_(r.name) !== OTHER; })
     .sort(function (a, b) { return num_(a.sort) - num_(b.sort) || String(a.name).localeCompare(String(b.name), 'uk'); })
-    .map(function (r) { return { name: str_(r.name), active: bool_(r.active), uses: uses[str_(r.name)] || 0 }; });
+    .map(function (r) {
+      var it = { name: str_(r.name), active: bool_(r.active), uses: uses[str_(r.name)] || 0 };
+      if (isStages) { it.color = colors[it.name]; it.colorSet = !!paletteHex_(r.color); it.fromOther = mapped[it.name] || 0; }
+      return it;
+    });
+}
+
+/**
+ * «Часто вписують в «Інше»» (last 30 days): stage texts still counted as «Інше», grouped without case and
+ * extra spaces; suggest = at least the threshold (Settings.other_suggest_min). The suggested colour is the
+ * next free one of the palette, in turn.
+ */
+function otherSuggest_() {
+  var since = new Date(nowMs_() - 30 * 86400000).toISOString();
+  var map = otherMap_(), min = otherMin_();
+  var groups = {};
+  readTable_('Stages').rows.forEach(function (s) {
+    if (!visibleKey_(s.order_key) || str_(s.stage_type) !== OTHER || String(s.started_at) < since) return;
+    if (effectiveStage_(s, map) !== OTHER) return;
+    var text = str_(s.custom_text).replace(/\s+/g, ' ');
+    if (!text) return;
+    var key = normText_(text);
+    var g = groups[key] || (groups[key] = { count: 0, totalSec: 0, spell: {} });
+    g.count++; g.totalSec += num_(s.work_sec);
+    g.spell[text] = (g.spell[text] || 0) + 1;
+  });
+  var colors = JSON.parse(JSON.stringify(getConfig_().stageColors || {}));
+  var list = Object.keys(groups).map(function (key) {
+    var g = groups[key];
+    var text = Object.keys(g.spell).sort(function (a, b) { return g.spell[b] - g.spell[a] || a.localeCompare(b, 'uk'); })[0];
+    return { text: text, count: g.count, totalSec: g.totalSec, suggest: g.count >= min };
+  }).filter(function (x) { return x.count >= Math.min(2, min); })
+    .sort(function (a, b) { return b.count - a.count || b.totalSec - a.totalSec || a.text.localeCompare(b.text, 'uk'); });
+  list.forEach(function (x) {
+    if (!x.suggest) return;
+    var c = firstFreeColor_(colors);
+    x.color = c || '';
+    if (c) colors['\u0000' + x.text] = c; // the next suggestion gets the next free colour
+  });
+  return { min: min, items: list.filter(function (x) { return x.suggest; }).concat(list.filter(function (x) { return !x.suggest; }).slice(0, 3)) };
+}
+
+function paletteView_() {
+  return STAGE_PALETTE.map(function (p) { return { hex: p.hex, dark: p.dark, name: p.name }; });
+}
+
+function colorName_(hex) {
+  var p = STAGE_PALETTE.filter(function (x) { return x.hex === hex; })[0];
+  return p ? p.name + ' ' + p.hex : hex;
 }
 
 /** «Інше» texts written by hand, grouped (case and spaces ignored), most frequent first. */
@@ -306,6 +359,7 @@ function customTexts_() {
     var groups = {};
     readTable_(k[1]).rows.forEach(function (r) {
       if (!visibleKey_(r.order_key) || str_(r[k[2]]) !== OTHER) return;
+      if (k[0] === 'stages') return; // stage texts: «Часто вписують в «Інше»» (otherSuggest_)
       var text = str_(r[k[3]]);
       if (!text) return;
       var key = normText_(text);
@@ -325,7 +379,8 @@ function customTexts_() {
 
 function apiAdminLists_(req, session) {
   requireAdmin_(session);
-  return { stages: listItems_(listSheet_('stages')), reasons: listItems_(listSheet_('reasons')), custom: customTexts_() };
+  return { stages: listItems_(listSheet_('stages')), reasons: listItems_(listSheet_('reasons')), custom: customTexts_(),
+    otherSuggest: otherSuggest_(), palette: paletteView_(), colorColumn: !!getConfig_().stageColorColumn };
 }
 
 function findListRow_(t, name) {
@@ -348,7 +403,11 @@ function checkItemName_(name) {
 function apiAdminListSave_(req, session) {
   requireAdmin_(session);
   var L = listSheet_(req.kind);
-  if (['add', 'rename', 'toggle', 'reorder'].indexOf(str_(req.op)) < 0) fail_('validation', 'Невідома дія зі списком.');
+  if (['add', 'rename', 'toggle', 'reorder', 'color', 'remove'].indexOf(str_(req.op)) < 0) fail_('validation', 'Невідома дія зі списком.');
+  if (str_(req.op) === 'color') {
+    if (req.kind !== 'stages') fail_('validation', 'Колір є лише в етапів.');
+    if (!paletteHex_(req.color)) fail_('validation', 'Колір — лише з палітри.');
+  }
   if (str_(req.op) === 'toggle') boolParam_(req.active, 'Увімкнено');
   if (str_(req.op) === 'rename') checkItemName_(req.newName);
   if (str_(req.op) === 'add') checkItemName_(req.name);
@@ -360,8 +419,11 @@ function apiAdminListSave_(req, session) {
       var ex = findListRow_(t, name);
       if (ex) fail_('validation', bool_(ex.active) ? '«' + ex.name + '» уже є в списку.' : '«' + ex.name + '» уже є, але вимкнений — увімкніть його.');
       var max = t.rows.reduce(function (m, r) { return Math.max(m, num_(r.sort)); }, 0);
-      appendRow_(t, { name: name, active: true, sort: max + 10 });
-      audit_(session, 'Додано ' + L.label, '«' + name + '»', '', '', '');
+      var nrow = { name: name, active: true, sort: max + 10 };
+      // A new stage keeps the first free colour for good (an auto colour could move when others change).
+      if (L.sheet === 'StageTypes' && t.headers.indexOf('color') >= 0) nrow.color = firstFreeColor_(stageColors_(t.rows)) || '';
+      appendRow_(t, nrow);
+      audit_(session, 'Додано ' + L.label, '«' + name + '»', '', nrow.color ? 'колір ' + colorName_(nrow.color) : '', '');
     } else if (op === 'rename') {
       var row = findListRow_(t, req.name);
       if (!row || str_(row.name) === OTHER) fail_('not_found', 'Пункт не знайдено.');
@@ -370,7 +432,11 @@ function apiAdminListSave_(req, session) {
       if (nn === old) return {};
       var clash = findListRow_(t, nn);
       if (clash && clash !== row) fail_('validation', '«' + clash.name + '» уже є в списку — оберіть іншу назву.');
-      updateRow_(t, row, { name: nn });
+      var keep = {};
+      // A renamed stage keeps its colour (an automatic one would follow the name).
+      if (L.sheet === 'StageTypes' && t.headers.indexOf('color') >= 0 && !paletteHex_(row.color)) keep.color = stageColors_(t.rows)[old] || '';
+      keep.name = nn;
+      updateRow_(t, row, keep);
       var db = db_();
       var H = db.t(L.hist);
       var n = 0;
@@ -387,6 +453,27 @@ function apiAdminListSave_(req, session) {
       }
       updateRow_(t, tr, { active: on });
       audit_(session, (on ? 'Увімкнено ' : 'Вимкнено ') + L.label, '«' + tr.name + '»', '', '', '');
+    } else if (op === 'color') {
+      if (t.headers.indexOf('color') < 0) fail_('server', 'Немає стовпця color в StageTypes. Адміністратору: запустіть setup() (дані не зміняться).');
+      var cr = findListRow_(t, req.name);
+      if (!cr || str_(cr.name) === OTHER) fail_('not_found', 'Пункт не знайдено.');
+      var was = stageColors_(t.rows)[str_(cr.name)];
+      var c = paletteHex_(req.color);
+      if (was === c && paletteHex_(cr.color) === c) return {};
+      updateRow_(t, cr, { color: c });
+      audit_(session, 'Змінено колір етапу', '«' + cr.name + '»', colorName_(was), colorName_(c), '');
+    } else if (op === 'remove') {
+      // Only a stage nobody has used (its «Інше» texts, if any, are «Інше» again: they were never rewritten).
+      var rr = findListRow_(t, req.name);
+      if (!rr || str_(rr.name) === OTHER) fail_('not_found', 'Пункт не знайдено.');
+      var used = readTable_(L.hist).rows.filter(function (r) { return str_(r[L.field]) === str_(rr.name); }).length;
+      if (used) fail_('validation', '«' + rr.name + '» уже є в історії (' + used + ') — його можна лише вимкнути.');
+      if (bool_(rr.active) && t.rows.filter(function (r) { return bool_(r.active) && str_(r.name) !== OTHER; }).length <= 1) {
+        fail_('validation', 'Має лишитися хоча б один увімкнений пункт.');
+      }
+      var rn = str_(rr.name);
+      deleteRowsWhere_(L.sheet, function (r) { return str_(r.name) === rn; });
+      audit_(session, 'Видалено ' + L.label, '«' + rn + '»', '«' + rn + '»', '', '');
     } else if (op === 'reorder') {
       var names = Array.isArray(req.order) ? req.order.map(str_) : [];
       var rows = t.rows.filter(function (r) { return str_(r.name) && str_(r.name) !== OTHER; });
@@ -415,6 +502,7 @@ function apiAdminPromote_(req, session) {
   var text = str_(req.text);
   if (!text) fail_('validation', 'Немає тексту.');
   var name = checkItemName_(req.name || text);
+  if (req.kind === 'stages') return promoteStage_(req, session, text, name);
   withLock_(function () {
     var t = readTable_(L.sheet);
     var row = findListRow_(t, name);
@@ -438,6 +526,38 @@ function apiAdminPromote_(req, session) {
     db.commit();
     audit_(session, 'Перенесено з «Інше» в ' + (req.kind === 'stages' ? 'етапи' : 'причини'), '«' + text + '» → «' + row.name + '»',
       'Інше: «' + text + '»', (created ? 'новий пункт ' : '') + '«' + row.name + '», записів: ' + n, '');
+  });
+  clearConfig_();
+  return apiAdminLists_(req, session);
+}
+
+/**
+ * «Додати як етап»: a new stage type (with the first free colour, or the one chosen). Rows of Stages stay
+ * «Інше: <text>» — the statistics count them in the new stage by the name (otherMap_); renaming or deleting
+ * the stage gives them back to «Інше».
+ */
+function promoteStage_(req, session, text, name) {
+  if (req.color != null && req.color !== '' && !paletteHex_(req.color)) fail_('validation', 'Колір — лише з палітри.');
+  withLock_(function () {
+    var t = readTable_('StageTypes');
+    var row = findListRow_(t, name);
+    var created = false, color = '';
+    if (!row) {
+      var max = t.rows.reduce(function (m, r) { return Math.max(m, num_(r.sort)); }, 0);
+      var nrow = { name: name, active: true, sort: max + 10 };
+      if (t.headers.indexOf('color') >= 0) nrow.color = color = paletteHex_(req.color) || firstFreeColor_(stageColors_(t.rows)) || '';
+      row = appendRow_(t, nrow);
+      created = true;
+    } else if (!bool_(row.active)) {
+      updateRow_(t, row, { active: true });
+    }
+    var key = normText_(text), n = 0;
+    readTable_('Stages').rows.forEach(function (r) {
+      if (visibleKey_(r.order_key) && str_(r.stage_type) === OTHER && normText_(r.custom_text) === normText_(row.name)) n++;
+    });
+    audit_(session, 'Додано етап з «Інше»', '«' + text + '» → «' + row.name + '»', 'Інше: «' + text + '»',
+      (created ? 'новий етап ' : 'етап ') + '«' + row.name + '»' + (color ? ', колір ' + colorName_(color) : '') + ', записів «Інше» зараховано: ' + n +
+      (key !== normText_(row.name) ? ' (назва інша, ніж текст: записи з текстом «' + text + '» лишаються в «Інше»)' : ''), '');
   });
   clearConfig_();
   return apiAdminLists_(req, session);
@@ -702,6 +822,7 @@ var PARAMS = [
   { key: 'long_stage_warn_hours', label: 'Попереджати про довгий етап, год', type: 'int', min: 1, max: 24 },
   { key: 'session_hours', label: 'Вхід діє, днів', type: 'days', min: 1, max: 90 },
   { key: 'app_poll_seconds', label: 'Автооновлення застосунку, с', type: 'int', min: 10, max: 300 },
+  { key: 'other_suggest_min', label: 'Пропонувати «Інше» як етап, від разів', type: 'int', min: 1, max: 50 },
   { key: 'timezone', label: 'Часовий пояс', type: 'tz' },
   { key: 'write_back_enabled', label: 'Ставити «Виконано» в журнал при завершенні', type: 'bool' }
 ];

@@ -120,6 +120,8 @@ await step('Наступний етап: подвійне натискання �
   await waitFor(sheetClosed, 'вікно закрилось');
   assert((await text('.timer-box__stage')).includes('Етап 3 · Ручна обрізка'), await text('.timer-box__stage'));
   assert((await text('.done-stages summary')).includes('· 2'), await text('.done-stages summary'));
+  const dots = await ev(`[].map.call(document.querySelectorAll('.done-stages .stage-line'), function(l){var d=l.querySelector('.sdot'); return l.textContent.split(' · ')[1].replace(/\\d.*$/, '').trim() + '=' + (d ? getComputedStyle(d).backgroundColor : 'немає')})`);
+  assert(dots.length === 2 && dots.every((x) => /=rgb\(/.test(x)) && dots.some((x) => x === 'Поклейка плівки=rgb(18, 112, 140)'), 'кольорові крапки в «Зроблені етапи»: ' + dots.join(', '));
 });
 
 await step('Змінити тип відкритого етапу', async () => {

@@ -114,26 +114,9 @@ function apiGetStats_(req, session) {
     byDay.push({ date: d, done: perDay[d] || 0, weekend: weekday_(d) >= 6, future: d > today });
   }
 
-  // Average stage time by type (closed stages ended in the period; all «Інше» — one bar).
-  var types = {};
-  db.t('Stages').rows.forEach(function (s) {
-    if (!s.ended_at || !visibleKey_(s.order_key) || !inRange_(s.ended_at, period)) return;
-    var type = str_(s.stage_type) || OTHER;
-    var sec = num_(s.work_sec);
-    var t = types[type] || (types[type] = { type: type, count: 0, total: 0, minSec: sec, maxSec: sec });
-    t.count++; t.total += sec;
-    t.minSec = Math.min(t.minSec, sec); t.maxSec = Math.max(t.maxSec, sec);
-  });
-  var order = getConfig_().stageTypes;
-  var byStage = Object.keys(types).map(function (k) {
-    var t = types[k];
-    return { type: t.type, count: t.count, avgSec: Math.round(t.total / t.count), minSec: t.minSec, maxSec: t.maxSec };
-  }).sort(function (a, b) {
-    var ia = a.type === OTHER ? 1e9 : order.indexOf(a.type), ib = b.type === OTHER ? 1e9 : order.indexOf(b.type);
-    if (ia < 0) ia = 1e8;
-    if (ib < 0) ib = 1e8;
-    return ia - ib || a.type.localeCompare(b.type, 'uk');
-  });
+  var byStage = stageTotals_(db.t('Stages').rows.filter(function (s) {
+    return s.ended_at && visibleKey_(s.order_key) && inRange_(s.ended_at, period);
+  }));
 
   var progByRun = progressByRun_(db, anyQty_(donePeriod));
   var list = donePeriod.slice().sort(function (a, b) { return String(b.finished_at).localeCompare(String(a.finished_at)); })
@@ -181,6 +164,8 @@ function apiGetStats_(req, session) {
     },
     byDay: byDay,
     byStage: byStage,
+    stageColors: getConfig_().stageColors || {},
+    otherMin: otherMin_(),
     orders: list,
     serverTime: now,
     user: userInfo_(session)
@@ -193,6 +178,7 @@ function apiGetStats_(req, session) {
  */
 function timeline_(stages, pauses, progress) {
   var out = [];
+  var map = otherMap_();
   stages.slice().sort(bySeq_).forEach(function (s) {
     if (!s.started_at) return;
     var end = s.ended_at || nowIso_();
@@ -202,8 +188,9 @@ function timeline_(stages, pauses, progress) {
     var cur = s.started_at, first = true;
     function piece(a, b, keepEmpty) {
       if (b < a || (b === a && !keepEmpty)) return;
-      out.push({ kind: 'stage', seq: num_(s.seq), name: stageName_(s), from: a, to: b, sec: secBetween_(a, b),
-        comment: first ? str_(s.comment) : '', worker: s.worker, part: !first });
+      var type = effectiveStage_(s, map);
+      out.push({ kind: 'stage', seq: num_(s.seq), name: type === OTHER ? stageName_(s) : type, type: type, from: a, to: b, sec: secBetween_(a, b),
+        comment: first ? str_(s.comment) : '', worker: s.worker, part: !first, open: !s.ended_at && b === end });
       first = false;
     }
     cuts.forEach(function (p) {
@@ -229,6 +216,49 @@ function timeline_(stages, pauses, progress) {
   return out.sort(function (a, b) {
     return String(a.from).localeCompare(String(b.from)) || rank[a.kind] - rank[b.kind];
   });
+}
+
+/** The threshold «often» for «Інше» texts (Settings.other_suggest_min, 1–50, 5 by default). */
+function otherMin_() {
+  var n = Number(getSetting_('other_suggest_min'));
+  return n >= 1 && n <= 50 ? Math.floor(n) : 5;
+}
+
+/**
+ * Time by stage type for closed stages: total, count, average, min, max; sorted by total time.
+ * «Інше» whose text is a stage name counts as that stage; the rest of «Інше» is one row with its texts
+ * (grouped without case and extra spaces, the most frequent spelling shown), sorted by time.
+ */
+function stageTotals_(rows) {
+  var map = otherMap_(), colors = getConfig_().stageColors || {}, min = otherMin_();
+  var types = {}, other = {};
+  rows.forEach(function (s) {
+    var type = effectiveStage_(s, map);
+    var sec = num_(s.work_sec);
+    var t = types[type] || (types[type] = { type: type, count: 0, totalSec: 0, minSec: sec, maxSec: sec });
+    t.count++; t.totalSec += sec;
+    t.minSec = Math.min(t.minSec, sec); t.maxSec = Math.max(t.maxSec, sec);
+    if (type === OTHER) {
+      var text = str_(s.custom_text).replace(/\s+/g, ' ') || OTHER;
+      var key = normText_(text);
+      var g = other[key] || (other[key] = { count: 0, totalSec: 0, spell: {} });
+      g.count++; g.totalSec += sec;
+      g.spell[text] = (g.spell[text] || 0) + 1;
+    }
+  });
+  return Object.keys(types).map(function (k) {
+    var t = types[k];
+    var x = { type: t.type, count: t.count, totalSec: t.totalSec, avgSec: Math.round(t.totalSec / t.count), minSec: t.minSec, maxSec: t.maxSec,
+      color: t.type === OTHER ? '' : (colors[t.type] || '') };
+    if (t.type === OTHER) {
+      x.other = Object.keys(other).map(function (key) {
+        var g = other[key];
+        var text = Object.keys(g.spell).sort(function (a, b) { return g.spell[b] - g.spell[a] || a.localeCompare(b, 'uk'); })[0];
+        return { text: text, count: g.count, totalSec: g.totalSec, frequent: g.count >= min };
+      }).sort(function (a, b) { return b.totalSec - a.totalSec || b.count - a.count || a.text.localeCompare(b.text, 'uk'); }).slice(0, 200);
+    }
+    return x;
+  }).sort(function (a, b) { return b.totalSec - a.totalSec || a.type.localeCompare(b.type, 'uk'); });
 }
 
 // ---------- «Зараз у роботі» (current state, not the period) ----------

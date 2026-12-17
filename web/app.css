@@ -157,6 +157,10 @@
 .done-stages[open] summary::before { transform: rotate(90deg); }
 .stage-line { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 15px; }
 .stage-line + .stage-line { border-top: 1px solid var(--border); }
+.sdot { display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 2px; vertical-align: 0; background: var(--c); }
+.sdot--other { background: repeating-linear-gradient(135deg, #9AA3AD 0 2px, transparent 2px 4px); box-shadow: inset 0 0 0 1px #9AA3AD; }
+:root[data-theme="dark"] .sdot:not(.sdot--other) { background: var(--cd); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .sdot:not(.sdot--other) { background: var(--cd); } }
 .stage-line__time { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .stage-line__now { color: var(--muted); font-weight: 400; }
 

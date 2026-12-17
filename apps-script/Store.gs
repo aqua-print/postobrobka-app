@@ -26,7 +26,7 @@ var SCHEMA = {
     ['progress_id', 't'], ['order_key', 't'], ['run_id', 't'], ['delta', 'n'], ['total_after', 'n'], ['qty_total', 'n'],
     ['at', 't'], ['worker', 't'], ['note', 't']
   ],
-  StageTypes: [['name', 't'], ['active', 'b'], ['sort', 'n']],
+  StageTypes: [['name', 't'], ['active', 'b'], ['sort', 'n'], ['color', 't']],
   PauseReasons: [['name', 't'], ['active', 'b'], ['sort', 'n']],
   Users: [['login', 't'], ['password_hash', 't'], ['salt', 't'], ['name', 't'], ['role', 't'], ['active', 'b'],
     ['can_admin', 'b'], ['must_change_password', 'b'], ['last_login', 't']],
@@ -39,7 +39,84 @@ var SCHEMA = {
  * Columns added later that the server can live without until setup() adds them (the app keeps working
  * right after an update; only the new feature asks for setup()).
  */
-var OPTIONAL_COLUMNS = { Orders: ['qty_total', 'qty_done'] };
+var OPTIONAL_COLUMNS = { Orders: ['qty_total', 'qty_done'], StageTypes: ['color'] };
+
+/**
+ * Stage colours: 4 calm families (teal, blue, indigo, sage). The sheet keeps the light-theme value;
+ * the dashboard maps it to the dark one. The first 7 go to the default stages in order, the last 3 are spare.
+ */
+var STAGE_PALETTE = [
+  { hex: '#12708C', dark: '#2BB3DD', name: 'бірюзовий' },
+  { hex: '#4E9EB6', dark: '#86D0E6', name: 'світло-бірюзовий' },
+  { hex: '#2F5F9E', dark: '#5B8FD6', name: 'синій' },
+  { hex: '#7193C6', dark: '#9DB8E4', name: 'блакитний' },
+  { hex: '#545C9C', dark: '#9095DA', name: 'індиго' },
+  { hex: '#3F7F6E', dark: '#5FB39C', name: 'шавлієвий' },
+  { hex: '#84B2A4', dark: '#A6D4C6', name: 'світло-шавлієвий' },
+  { hex: '#2B4F6B', dark: '#4F7C9E', name: 'темний сланцевий' },
+  { hex: '#9DBBD9', dark: '#B9CDE6', name: 'світло-синій' },
+  { hex: '#89C3D1', dark: '#B3E2EC', name: 'блідо-бірюзовий' }
+];
+
+function paletteHex_(v) {
+  var h = str_(v).toUpperCase();
+  return STAGE_PALETTE.some(function (p) { return p.hex === h; }) ? h : '';
+}
+
+/**
+ * name → colour for every stage type (switched off ones too: old data still has them). Kept constant:
+ * 1) a colour set by hand (StageTypes.color, from the palette); 2) a default stage — its own colour (the
+ * first 7 of the palette); 3) any other — the first free colour, in the order the rows were added.
+ * Reordering the list does not change colours (the result is returned in the list order).
+ */
+function stageColors_(rows) {
+  var list = rows.filter(function (r) { return str_(r.name) && str_(r.name) !== OTHER; });
+  var byRow = list.slice().sort(function (a, b) { return (a._row || 0) - (b._row || 0); });
+  var out = {}, used = {};
+  list.forEach(function (r) { var c = paletteHex_(r.color); if (c) { out[str_(r.name)] = c; used[c] = true; } });
+  var defaults = DEFAULT_STAGE_TYPES.map(normText_);
+  list.forEach(function (r) {
+    var n = str_(r.name), k = defaults.indexOf(normText_(n));
+    if (out[n] || k < 0 || used[STAGE_PALETTE[k].hex]) return;
+    out[n] = STAGE_PALETTE[k].hex; used[out[n]] = true;
+  });
+  var i = 0;
+  byRow.forEach(function (r) {
+    var n = str_(r.name);
+    if (out[n]) return;
+    var free = STAGE_PALETTE.filter(function (p) { return !used[p.hex]; })[0];
+    var c = free ? free.hex : STAGE_PALETTE[i++ % STAGE_PALETTE.length].hex; // more stages than colours: repeat
+    out[n] = c; used[c] = true;
+  });
+  var sorted = {};
+  list.sort(function (a, b) { return num_(a.sort) - num_(b.sort) || String(a.name).localeCompare(String(b.name), 'uk'); })
+    .forEach(function (r) { sorted[str_(r.name)] = out[str_(r.name)]; });
+  return sorted;
+}
+
+/** The first palette colour no stage has (for a new stage); null — all taken. */
+function firstFreeColor_(colors) {
+  var used = {};
+  Object.keys(colors).forEach(function (k) { used[colors[k]] = true; });
+  var p = STAGE_PALETTE.filter(function (x) { return !used[x.hex]; })[0];
+  return p ? p.hex : null;
+}
+
+/**
+ * «Інше: <text>» whose text is the name of a stage type (case and spaces ignored) counts as that stage in the
+ * statistics. Rows of Stages are not rewritten: rename or delete the stage — they are «Інше» again.
+ */
+function otherMap_() {
+  var m = {};
+  Object.keys(getConfig_().stageColors || {}).forEach(function (n) { m[normText_(n)] = n; });
+  return m;
+}
+
+function effectiveStage_(s, map) {
+  var t = str_(s.stage_type) || OTHER;
+  if (t !== OTHER) return t;
+  return map[normText_(s.custom_text)] || OTHER;
+}
 
 var DEFAULT_STAGE_TYPES = [
   'Поклейка плівки', 'Поклейка бортів плівкою', 'Приклеювання бортів', 'Нарізання конструкції',
@@ -71,6 +148,7 @@ function defaultSettings_() {
     ['timezone', 'Europe/Kyiv', 'Часовий пояс для дашборда'],
     ['long_stage_warn_hours', '4', 'Після скількох годин етапу показувати попередження'],
     ['app_poll_seconds', '30', 'Як часто застосунок оновлює екран, секунд'],
+    ['other_suggest_min', '5', 'З якої кількості однакових записів «Інше» пропонувати додати етап'],
     ['journal_changed_by', '', 'Хто додав поточний журнал (заповнюється автоматично)'],
     ['journal_changed_at', '', 'Коли додано поточний журнал (заповнюється автоматично)']
   ];
@@ -368,7 +446,7 @@ function withLock_(fn) {
 // Налаштування, довідники етапів і причин, заголовки Stages/Pauses — у CacheService на 60 с
 // (ручні зміни в аркушах Settings / StageTypes / PauseReasons підхоплюються не пізніше ніж за хвилину).
 var CONFIG_ = null;
-var CONFIG_KEY = 'cfg_v2';
+var CONFIG_KEY = 'cfg_v3';
 var HINT_KEY = 'rows_hint_v1'; // скільки рядків у Stages / Pauses (щоб знати, чи читати лише хвіст)
 var CONFIG_SECONDS = 60;
 
@@ -392,7 +470,9 @@ function getConfig_() {
     var sh = sheet_(n);
     headers[n] = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
   });
-  CONFIG_ = { settings: s, stageTypes: listFromTable_(readTable_('StageTypes')), pauseReasons: listFromTable_(readTable_('PauseReasons')), headers: headers };
+  var st = readTable_('StageTypes');
+  CONFIG_ = { settings: s, stageTypes: listFromTable_(st), stageColors: stageColors_(st.rows), stageColorColumn: st.headers.indexOf('color') >= 0,
+    pauseReasons: listFromTable_(readTable_('PauseReasons')), headers: headers };
   try { cache.put(CONFIG_KEY, JSON.stringify(CONFIG_), CONFIG_SECONDS); } catch (e) { /* без кешу */ }
   CONFIG_.rowsHint = hint;
   return CONFIG_;
