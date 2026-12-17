@@ -42,6 +42,19 @@ step('testJournal', () => g('testJournal()'));
 step('testAuth', () => g('testAuth()'));
 step('testScenario', () => g('testScenario()'));
 step('runAllTests', () => g('runAllTests()'));
+step('runTestsDemo з 0, 1 і кількома справжніми працівниками', () => {
+  for (const n of [0, 1, 3]) {
+    const r = g(`(function () {
+      var orig = demoRealWorkers_;
+      var all = [{ login: 'r1', name: 'Роман' }, { login: 'r2', name: 'Олена' }, { login: 'r3', name: 'Іван' }].slice(0, ${n});
+      demoRealWorkers_ = function () { return all.slice(); };
+      try { runTestsDemo(); } finally { demoRealWorkers_ = orig; }
+      return readTable_('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); }).length;
+    })()`);
+    assert(r === 0, 'після тесту демо прибрано (' + n + ')');
+  }
+});
+
 step('runTestsCore, runTestsAdmin і runTestsDemo окремо', () => { g('runTestsCore()'); g('runTestsAdmin()'); g('runTestsDemo()'); });
 step('testAdmin падає одразу після зміни параметрів → finally повертає Settings, тестові дані прибрано', () => {
   const settings = () => JSON.stringify(project.getSheetByName('Settings').data);

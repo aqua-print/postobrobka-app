@@ -3,7 +3,8 @@
  *
  *  seedDemoData()  — menu «Постобробка → Додати демо-дані». Removes old demo rows first, then adds ~25 finished
  *                    orders with stages (from the stage list, a few «Інше») and pauses (a few resumed by another
- *                    worker), workers — real active users with the role worker.
+ *                    worker), workers — real active users with the role worker; with fewer than two of them the
+ *                    names «Демо-працівник 1/2» are added (as text in the worker column only, no rows in Users).
  *  clearDemoData() — menu «Постобробка → Видалити демо-дані». Deletes only demo rows and says how many.
  *
  * Every demo row in Orders, Stages, Pauses has run_id «demo-…» (stage_id / pause_id start with «demo-» too):
@@ -281,13 +282,29 @@ function scheduleDemo_(plan, pauseAt, pauseMin, days, dayIdx, startMin, between,
   return { blocks: blocks, startDay: days[dayIdx], endDay: blocks[blocks.length - 1].day };
 }
 
+/** Real active workers from Users (test users left out). */
+function demoRealWorkers_() {
+  return readTable_('Users').rows.filter(function (u) {
+    return str_(u.role) === 'worker' && bool_(u.active) && normLogin_(u.login).indexOf(TEST_USER_PREFIX) !== 0;
+  }).map(function (u) { return { login: normLogin_(u.login), name: str_(u.name) || normLogin_(u.login) }; });
+}
+
+var DEMO_WORKER_NAMES = ['Демо-працівник 1', 'Демо-працівник 2'];
+
+/**
+ * Workers for the demo: the real ones; with fewer than two — plus «Демо-працівник 1/2», so that the demo
+ * still shows work shared between people and a pause resumed by another worker.
+ */
+function demoWorkers_() {
+  var w = demoRealWorkers_();
+  if (w.length < 2) DEMO_WORKER_NAMES.forEach(function (n) { w.push({ login: '', name: n }); });
+  return w;
+}
+
 /** Menu «Постобробка → Додати демо-дані». */
 function seedDemoData() {
   var res = withLock_(function () {
-    var workers = readTable_('Users').rows.filter(function (u) {
-      return str_(u.role) === 'worker' && bool_(u.active) && normLogin_(u.login).indexOf(TEST_USER_PREFIX) !== 0;
-    }).map(function (u) { return { login: normLogin_(u.login), name: str_(u.name) || normLogin_(u.login) }; });
-    if (!workers.length) throw new Error('У Users немає активних працівників (роль worker) — демо-даним нема на кого записати етапи.');
+    var workers = demoWorkers_();
 
     var keys = demoKeys_();
     // Д901…Д925 must be free: no real rows with these keys, not in the journal.

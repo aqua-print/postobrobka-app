@@ -811,8 +811,9 @@ function testDemo() {
 
 function testDemoBody_() {
   if (hasDemoRows_(readTable_('Orders').rows)) { Logger.log('testDemo: пропущено — зараз показано демо-дані (спершу «Видалити демо-дані»).'); return; }
-  var workers = readTable_('Users').rows.filter(function (u) { return str_(u.role) === 'worker' && bool_(u.active) && normLogin_(u.login).indexOf(TEST_USER_PREFIX) !== 0; });
-  if (!workers.length) { Logger.log('testDemo: пропущено — немає справжніх працівників.'); return; }
+  var real = demoRealWorkers_();
+  var workers = demoWorkers_();
+  Logger.log('testDemo: справжніх працівників — ' + real.length + (real.length < 2 ? ', додано «Демо-працівник 1/2»' : ''));
   function dump() {
     var o = {};
     DEMO_SHEETS.concat(['Users', 'Settings', 'StageTypes', 'PauseReasons']).forEach(function (n) {
@@ -848,14 +849,19 @@ function testDemoBody_() {
     assert_(share > 0.2 && share < 0.45, 'паузи приблизно в третини: ' + share);
     assert_(pauses.some(function (p) { return p.resumed_by && p.resumed_by !== p.worker; }), 'є продовження іншим працівником');
     assert_(stages.filter(function (s) { return s.stage_type === OTHER && s.custom_text; }).length >= 2, '2–3 етапи «Інше»');
-    var names = workers.map(function (u) { return str_(u.name) || normLogin_(u.login); });
-    assert_(stages.every(function (s) { return names.indexOf(s.worker) >= 0; }), 'етапи — на справжніх працівників');
+    var names = workers.map(function (u) { return u.name; });
+    assert_(stages.every(function (s) { return names.indexOf(s.worker) >= 0; }), 'етапи — на працівників демо: ' + names.join(', '));
+    var used = {};
+    stages.forEach(function (s) { used[s.worker] = true; });
+    assert_(Object.keys(used).length >= 2, 'робота розподілена між кількома людьми');
+    real.forEach(function (u) { assert_(used[u.name], 'справжній працівник є в демо: ' + u.name); });
+    assert_(real.length >= 2 || stages.some(function (s) { return s.worker === DEMO_WORKER_NAMES[0]; }), 'з одним працівником — «Демо-працівник»');
     orders.forEach(function (o) {
       var r = recalc_(db_(), o.order_key);
       assert_(r && r.work_sec === o.work_sec && r.wait_sec === o.wait_sec, 'підсумки як у recalc_: ' + o.order_key);
     });
     // The worker app sees nothing of it
-    var w = { login: normLogin_(workers[0].login), name: str_(workers[0].name), role: 'worker' };
+    var w = real.length ? { login: real[0].login, name: real[0].name, role: 'worker' } : { login: 'test_demo_w', name: 'Тест', role: 'worker' };
     var b = dispatch_('getBoard', {}, w);
     assert_(b.ok, 'getBoard: ' + JSON.stringify(b).slice(0, 200));
     var seen = JSON.stringify(b.data);
