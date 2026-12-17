@@ -254,7 +254,6 @@ function currentWork_(db, now, today) {
     if (!visibleKey_(key)) return;
     var o = findOrder_(db, key);
     if (o.state !== 'in_progress' && o.state !== 'paused') return;
-    if (isDemoRow_('Orders', o)) return;
     var rk = runKey_(o);
     var v = orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnSec);
     var j = journal.orders[key];

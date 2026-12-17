@@ -119,7 +119,7 @@ function buildBoard_(db, session, journal) {
   Object.keys(known).forEach(function (key) {
     if (!visibleKey_(key)) return;
     var o = findOrder_(db, key); // поточний рядок замовлення; старі/дублікати ігноруються
-    if (o.state === 'done') return;
+    if (o.state === 'done' || isDemoRow_('Orders', o)) return; // demo orders are for the dashboard only
     var rk = runKey_(o);
     if (o.state === 'in_progress' && o.current_worker_login === session.login) {
       if (!active) active = orderView_(o, stagesBy[rk] || [], pausesBy[rk] || [], now, warnHours * 3600, progBy[rk]);
@@ -216,6 +216,7 @@ function groupByRun_(rows) {
 function mustOrder_(db, key) {
   var o = findOrder_(db, key);
   if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено.');
+  refuseDemo_(o);
   return o;
 }
 
@@ -252,7 +253,8 @@ function requireOwnInProgress_(o, session) {
 
 function ensureNoActive_(db, session, exceptKey) {
   var a = db.t('Orders').rows.filter(function (o) {
-    return o.state === 'in_progress' && o.current_worker_login === session.login && o.order_key !== exceptKey && visibleKey_(o.order_key);
+    return o.state === 'in_progress' && o.current_worker_login === session.login && o.order_key !== exceptKey && visibleKey_(o.order_key) &&
+      !isDemoRow_('Orders', o);
   })[0];
   if (a) fail_('busy', 'Зараз у роботі ' + a.number + '. Спершу поставте його на паузу.', { active_order_key: a.order_key, active_number: a.number });
 }

@@ -594,6 +594,7 @@ function apiAdminFixTime_(req, session) {
     db = db_();
     var o = findOrder_(db, key);
     if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено.');
+    refuseDemo_(o);
     var now = nowIso_();
     var future = new Date(nowMs_() + 60000).toISOString();
     if (newStart > future || (newEnd && newEnd > future)) fail_('validation', 'Час не може бути в майбутньому.');
@@ -686,6 +687,7 @@ function apiAdminResetOrder_(req, session) {
   var key = str_(req.order_key);
   var o = findOrder_(db_(), key);
   if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено.');
+  refuseDemo_(o);
   if (normText_(req.confirm) !== normText_(o.number)) fail_('validation', 'Для підтвердження введіть номер ' + o.number + '.');
   var res = resetOrder_(key);
   withLock_(function () {

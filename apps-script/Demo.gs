@@ -17,7 +17,9 @@
 var DEMO_PREFIX = 'demo-';
 var DEMO_MONTH = '2026-12';
 var DEMO_FIRST = 901;
-var DEMO_COUNT = 25;
+var DEMO_COUNT = 25;          // finished orders of 1–16 December (Д901…Д925)
+var DEMO_LIVE_FIRST = 926;     // orders «now»: in progress, paused, finished in the last days (Д926…Д937)
+var DEMO_LIVE_COUNT = 12;
 var DEMO_SHEETS = ['Progress', 'Pauses', 'Stages', 'Orders'];
 
 function isDemoRow_(sheetName, r) {
@@ -25,9 +27,15 @@ function isDemoRow_(sheetName, r) {
   return String(r.run_id || '').indexOf(DEMO_PREFIX) === 0;
 }
 
+/** Demo orders are shown on the dashboard only: no worker or admin action may change them. */
+function refuseDemo_(o) {
+  if (o && isDemoRow_('Orders', o)) fail_('demo', 'Це демо-замовлення — змінювати його не можна. Прибрати: Постобробка → Видалити демо-дані.');
+}
+
 function demoKeys_() {
   var keys = [];
   for (var i = 0; i < DEMO_COUNT; i++) keys.push(DEMO_MONTH + '/Д' + (DEMO_FIRST + i));
+  for (var k = 0; k < DEMO_LIVE_COUNT; k++) keys.push(DEMO_MONTH + '/Д' + (DEMO_LIVE_FIRST + k));
   return keys;
 }
 
@@ -325,8 +333,134 @@ var DEMO_WORKER_NAMES = ['Демо-працівник 1', 'Демо-праців
  */
 function demoWorkers_() {
   var w = demoRealWorkers_();
-  if (w.length < 2) DEMO_WORKER_NAMES.forEach(function (n) { w.push({ login: '', name: n }); });
+  // Their «login» exists only in demo rows: nobody can sign in with it.
+  if (w.length < 2) DEMO_WORKER_NAMES.forEach(function (n, i) { w.push({ login: DEMO_PREFIX + (i + 1), name: n, demo: true }); });
   return w;
+}
+
+/**
+ * «Live» demo orders around now: every state of partial readiness, built as the app would leave them.
+ * In progress — one per person and only for the invented «Демо-працівник 1/2» (always, even with many real
+ * workers); what does not fit is returned in skipped. Times: relative to now and the last working days.
+ */
+function buildDemoLiveRows_(workers, reasons, stageTypes, now) {
+  function st(name) { return stageTypes.indexOf(name) >= 0 ? name : stageTypes[0]; }
+  var out = { orders: [], stages: [], pauses: [], progress: [], skipped: [] };
+  var nowMs = Date.parse(now);
+  var today = kyivDay_(now);
+  function workDayBack(n) { var d = today; while (n > 0) { d = addDays_(d, -1); if (weekday_(d) <= 5) n--; } return d; }
+  function at(day, hh, mm) { return new Date(Date.parse(kyivDayStartIso_(day)) + (hh * 60 + mm) * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z'); }
+  // «Recent» moments count back from an anchor inside working hours: now, if it is a working day after 13:00;
+  // otherwise 17:00 of the last working day (seeded in the morning or at the weekend — no work at night).
+  var hour = Number(Utilities.formatDate(new Date(nowMs), TZ, 'HH'));
+  var anchorMs = weekday_(today) <= 5 && hour >= 13 ? nowMs
+    : Date.parse(at(weekday_(today) <= 5 && hour >= 17 ? today : workDayBack(1), 17, 0));
+  if (anchorMs > nowMs) anchorMs = nowMs;
+  function ago(min) { return new Date(anchorMs - min * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z'); }
+  function ddmmyyyy(day) { return day.slice(8, 10) + '.' + day.slice(5, 7) + '.' + day.slice(0, 4); }
+  function reason(name) { return reasons.indexOf(name) >= 0 ? name : (reasons[0] || name); }
+  var demoW = DEMO_WORKER_NAMES.map(function (nm, i) { return { login: DEMO_PREFIX + (i + 1), name: nm, demo: true }; });
+  var realW = workers.filter(function (w) { return !w.demo; });
+  var W1 = demoW[0], W2 = demoW[1], R = realW[0] || W1;
+  var n = DEMO_LIVE_FIRST;
+
+  function order(spec) {
+    var num = 'Д' + (n++), key = DEMO_MONTH + '/' + num, run = DEMO_PREFIX + num;
+    var o = { order_key: key, month: DEMO_MONTH, number: num, client: spec.client, item: spec.item, description: 'демо', manager: 'демо',
+      accepted_date: ddmmyyyy(workDayBack(3)), deadline: spec.deadline || ddmmyyyy(addDays_(today, 3)), state: spec.state, journal_closed: false,
+      started_at: '', finished_at: '', current_stage_id: '', work_sec: 0, wait_sec: 0, stages_count: 0, worker: spec.by.name,
+      current_worker_login: spec.state === 'done' ? '' : spec.who.login, run_id: run };
+    var seq = 0, openId = '';
+    (spec.stages || []).forEach(function (s) {
+      var id = DEMO_PREFIX + Utilities.getUuid();
+      out.stages.push({ stage_id: id, order_key: key, run_id: run, seq: ++seq, stage_type: st(s[0]), custom_text: '', started_at: s[1], ended_at: s[2] || '',
+        work_sec: '', worker: (s[3] || spec.by).name, comment: '' });
+      if (!s[2]) openId = id;
+      s.id = id;
+    });
+    (spec.pauses || []).forEach(function (p) {
+      var st = spec.stages[p[3] || 0];
+      out.pauses.push({ pause_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, stage_id: st.id, reason: reason(p[0]), custom_reason: '',
+        started_at: p[1], ended_at: p[2] || '', duration_sec: '', worker: (p[4] || spec.by).name, resumed_by: p[2] ? (p[5] || p[4] || spec.by).name : '' });
+    });
+    var done = 0;
+    (spec.marks || []).forEach(function (m) {
+      done += m[0];
+      out.progress.push({ progress_id: DEMO_PREFIX + Utilities.getUuid(), order_key: key, run_id: run, delta: m[0], total_after: done, qty_total: m[1],
+        at: m[2], worker: (m[3] || spec.by).name, note: m[4] || '' });
+    });
+    o.started_at = spec.stages[0][1];
+    if (spec.state === 'done') o.finished_at = spec.stages[spec.stages.length - 1][2];
+    o.current_stage_id = openId;
+    out.orders.push(o);
+    return o;
+  }
+
+  // --- In progress: one per free person ---
+  // In progress only for the invented workers: a demo order «in progress» for a real person would block
+  // their real «Почати» (one active order per person) or break that rule in the data.
+  var free = demoW.slice();
+  var active = [
+    { what: '№3/№11 частково 35/120, прострочене', make: function (w) {
+      order({ client: 'АТБ (демо)', item: 'цінники, 120 шт', state: 'in_progress', by: w, who: w, deadline: ddmmyyyy(workDayBack(2)),
+        stages: [['Поклейка плівки', ago(185), ago(70)], ['Ручна обрізка', ago(70), '']],
+        marks: [[10, 120, ago(160)], [15, 120, ago(95)], [10, 120, ago(20)]] });
+    } },
+    { what: '№5 усе готово 25/25, ще не завершене', make: function (w) {
+      order({ client: 'Нова пошта (демо)', item: 'таблички, 25 шт', state: 'in_progress', by: w, who: w,
+        stages: [['Поклейка плівки', ago(150), ago(60)], ['Ручна обрізка', ago(60), '']],
+        marks: [[10, 25, ago(80)], [15, 25, ago(8)]] });
+    } },
+    { what: '№4 майже готово 38/40', make: function (w) {
+      order({ client: 'Сільпо (демо)', item: 'наклейки, 40 шт', state: 'in_progress', by: w, who: w,
+        stages: [['Поклейка плівки', ago(130), '']],
+        marks: [[20, 40, ago(90)], [18, 40, ago(25)]] });
+    } }
+  ];
+  active.forEach(function (a, i) {
+    if (free[i]) a.make(free[i]);
+    else out.skipped.push(a.what + ' — «в роботі» в однієї людини лише одне замовлення, а вигаданих працівників двоє');
+  });
+  n = DEMO_LIVE_FIRST + 3; // fixed numbers from here on, whatever was skipped above
+
+  // --- Paused (a person may have any number of paused orders) ---
+  order({ client: 'Аптека «Здоров\'я» (демо)', item: 'стенди, 50 шт', state: 'paused', by: W1, who: W1,              // №6
+    stages: [['Поклейка плівки', ago(240), '']],
+    pauses: [['Сохне клей', ago(95), '']],
+    marks: [[12, 50, ago(200)], [8, 50, ago(110)]] });
+  order({ client: 'Школа № 12 (демо)', item: 'інформаційний стенд', state: 'paused', by: W2, who: W2,             // №7
+    stages: [['Нарізання конструкції', ago(210), '']],
+    pauses: [['Чекаємо матеріал', ago(140), '']] });
+  var p8 = { client: 'Кафе «Ранок» (демо)', item: 'меню-борди, 30 шт', state: 'paused', by: W1, who: W1,         // №8
+    stages: [['Поклейка плівки', ago(230), '']],
+    pauses: [['Сохне плівка', ago(120), '']],
+    marks: [[4, 30, ago(150)], [6, 30, ago(45), W2, 'доробив, поки сохне']] };
+  order(p8);
+  order({ client: 'Готель «Дністер» (демо)', item: 'таблички на двері, 30 шт', state: 'paused', by: R, who: R,     // №12 (+ 0/Y)
+    stages: [['Нарізання конструкції', at(workDayBack(1), 10, 0), at(workDayBack(1), 15, 30)], ['Поклейка плівки', at(workDayBack(1), 15, 30), '']],
+    pauses: [['Сохне плівка', at(workDayBack(1), 11, 10), at(workDayBack(1), 12, 0), 0],
+      ['Чекаємо замовника', at(workDayBack(1), 13, 0), at(workDayBack(1), 14, 20), 0],
+      ['Чекаємо матеріал', at(workDayBack(1), 16, 40), '', 1]],
+    marks: [[0, 30, at(workDayBack(1), 10, 5)]] });
+
+  // --- Finished in the last days (the day and week charts get data) ---
+  var d1 = workDayBack(1), d2 = workDayBack(2);
+  order({ client: 'Укрпошта (демо)', item: 'стенди, 40 шт', state: 'done', by: W1, who: W1,                       // №9 resumed by another
+    stages: [['Поклейка плівки', at(d1, 9, 10), at(d1, 10, 30)], ['Поклейка плівки', at(d1, 11, 15), at(d1, 13, 0), W2], ['Ручна обрізка', at(d1, 13, 0), at(d1, 14, 10), W2]],
+    pauses: [['Сохне плівка', at(d1, 10, 30), at(d1, 11, 15), 0, W1, W2]],
+    marks: [[10, 40, at(d1, 10, 25)], [20, 40, at(d1, 12, 50), W2], [10, 40, at(d1, 14, 5), W2]] });
+  order({ client: 'Епіцентр (демо)', item: 'наклейки, 40 шт', state: 'done', by: R, who: R,                     // №10 −N with a note
+    stages: [['Поклейка плівки', at(d2, 9, 30), at(d2, 12, 0)], ['Ручна обрізка', at(d2, 12, 0), at(d2, 13, 30)]],
+    marks: [[20, 40, at(d2, 11, 0)], [15, 40, at(d2, 11, 55)], [-5, 40, at(d2, 12, 10), null, 'перерахували: 5 з браком'], [10, 40, at(d2, 13, 25)]] });
+  order({ client: 'Фармак (демо)', item: 'ролапи, 50 шт', state: 'done', by: W2, who: W2,                         // №10 total changed
+    stages: [['Поклейка плівки', at(d1, 14, 0), at(d1, 16, 30)], ['Ручна обрізка', at(d1, 16, 30), at(d1, 17, 40)]],
+    marks: [[20, 50, at(d1, 15, 0)], [0, 60, at(d1, 15, 30), null, 'замовник додав 10 шт'], [40, 60, at(d1, 17, 35)]] });
+  order({ client: 'Ощадбанк (демо)', item: 'таблички, 40 шт', state: 'done', by: R, who: R,                      // №13 full history, today
+    stages: [['Нарізання конструкції', ago(300), ago(250)], ['Поклейка плівки', ago(250), ago(170)], ['Ручна обрізка', ago(170), ago(120)]],
+    marks: [[5, 40, ago(255)], [10, 40, ago(210)], [10, 40, ago(175)], [15, 40, ago(125)]] });
+  order({ client: 'Лікарня № 3 (демо)', item: 'табличка на фасад', state: 'done', by: W2, who: W2,                // №14 no pieces, today
+    stages: [['Поклейка плівки', ago(220), ago(150)], ['Ручна обрізка', ago(150), ago(105)]] });
+  return out;
 }
 
 /** Menu «Постобробка → Додати демо-дані». */
@@ -356,6 +490,8 @@ function seedDemoData() {
     var demoReasons = DEMO_PAUSES.filter(function (r) { return reasons.indexOf(r) >= 0; });
     if (!demoReasons.length) demoReasons = reasons.filter(function (r) { return r !== OTHER; }).slice(0, 4);
     var rows = buildDemoRows_(workers, stageTypes.length ? stageTypes : DEFAULT_STAGE_TYPES, demoReasons.length ? demoReasons : DEFAULT_PAUSE_REASONS);
+    var live = buildDemoLiveRows_(workers, reasons, stageTypes.length ? stageTypes : DEFAULT_STAGE_TYPES, nowIso_());
+    ['orders', 'stages', 'pauses', 'progress'].forEach(function (k) { rows[k] = rows[k].concat(live[k]); });
 
     var db = db_();
     rows.orders.forEach(function (o) { appendRow_(db.t('Orders'), o); });
@@ -367,13 +503,16 @@ function seedDemoData() {
     SpreadsheetApp.flush();
     assertNonDemoUntouched_(before, 'seedDemoData');
     return { removed: removed, Orders: rows.orders.length, Stages: rows.stages.length, Pauses: rows.pauses.length, Progress: rows.progress.length,
-      workers: workers.map(function (w) { return w.name; }) };
+      workers: workers.map(function (w) { return w.name; }), skipped: live.skipped, live: live.orders.length };
   });
   var text = 'Orders: ' + res.Orders + ', Stages: ' + res.Stages + ', Pauses: ' + res.Pauses + ', Progress: ' + res.Progress +
     (res.removed.Orders ? ' (старі демо прибрано: ' + res.removed.Orders + ' замовлень)' : '') +
     '. Працівники: ' + res.workers.join(', ') + '.';
   Logger.log('seedDemoData: додано — ' + text);
   demoAlert_('Демо-дані додано', 'Додано ' + DEMO_COUNT + ' завершених замовлень 2026-12/Д' + DEMO_FIRST + '…Д' + (DEMO_FIRST + DEMO_COUNT - 1) +
-    ' за 1–16 грудня.\n' + text + '\n\nНа дашборді буде жовта стрічка «Показано демо-дані». Видалити: Постобробка → Видалити демо-дані.');
+    ' за 1–16 грудня і ' + res.live + ' «живих» Д' + DEMO_LIVE_FIRST + '…Д' + (DEMO_LIVE_FIRST + DEMO_LIVE_COUNT - 1) +
+    ' (в роботі, на паузі, завершені за останні дні).\n' + text +
+    (res.skipped.length ? '\n\nНе додано (правило «одне активне замовлення на людину»): ' + res.skipped.join('; ') + '.' : '') +
+    '\n\nУ застосунку працівника демо не видно. На дашборді буде жовта стрічка «Показано демо-дані». Видалити: Постобробка → Видалити демо-дані.');
   return res;
 }

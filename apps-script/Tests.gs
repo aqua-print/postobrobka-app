@@ -1001,12 +1001,18 @@ function testDemoBody_() {
   var cleared = false;
   try {
     var res = seedDemoData();
-    assertEq_(res.Orders, DEMO_COUNT, 'демо: замовлень');
+    var TOTAL = DEMO_COUNT + res.live;
+    assertEq_(res.Orders, TOTAL, 'демо: замовлень');
+    assertEq_(res.live, 11, 'живих демо-замовлень');
+    assert_(res.skipped.length === 1 && res.skipped[0].indexOf('38/40') >= 0, 'пропущено лише «майже готово» в роботі: ' + JSON.stringify(res.skipped));
     var db = db_();
-    var orders = db.t('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); });
-    var stages = db.t('Stages').rows.filter(function (s) { return isDemoRow_('Stages', s); });
-    var pauses = db.t('Pauses').rows.filter(function (p) { return isDemoRow_('Pauses', p); });
-    assertEq_(orders.length, DEMO_COUNT, 'рядків Orders з позначкою demo-');
+    function classic(r) { return Number(String(r.order_key).split('/Д')[1]) < DEMO_LIVE_FIRST; }
+    var allDemo = db.t('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); });
+    assertEq_(allDemo.length, TOTAL, 'рядків Orders з позначкою demo-');
+    testDemoLive_(db, allDemo.filter(function (o) { return !classic(o); }));
+    var orders = allDemo.filter(classic);
+    var stages = db.t('Stages').rows.filter(function (s) { return isDemoRow_('Stages', s) && classic(s); });
+    var pauses = db.t('Pauses').rows.filter(function (p) { return isDemoRow_('Pauses', p) && classic(p); });
     assert_(orders.every(function (o) { return o.state === 'done' && o.finished_at && o.work_sec > 0 && /^2026-12\/Д9\d\d$/.test(o.order_key); }), 'лише завершені Д9xx з роботою');
     assert_(orders.every(function (o) { return o.finished_at >= '2026-11-30T22:00:00Z' && o.finished_at < '2026-12-16T22:00:00Z'; }), 'завершені 1–16 грудня (за Києвом)');
     assert_(stages.every(function (s) { return s.ended_at && s.work_sec > 0; }), 'усі етапи закриті й мають роботу');
@@ -1024,14 +1030,14 @@ function testDemoBody_() {
     assert_(share > 0.2 && share < 0.45, 'паузи приблизно в третини: ' + share);
     assert_(pauses.some(function (p) { return p.resumed_by && p.resumed_by !== p.worker; }), 'є продовження іншим працівником');
     assert_(stages.filter(function (s) { return s.stage_type === OTHER && s.custom_text; }).length >= 2, '2–3 етапи «Інше»');
-    var names = workers.map(function (u) { return u.name; });
+    var names = workers.map(function (u) { return u.name; }).concat(DEMO_WORKER_NAMES);
     assert_(stages.every(function (s) { return names.indexOf(s.worker) >= 0; }), 'етапи — на працівників демо: ' + names.join(', '));
     var used = {};
     stages.forEach(function (s) { used[s.worker] = true; });
     assert_(Object.keys(used).length >= 2, 'робота розподілена між кількома людьми');
     real.forEach(function (u) { assert_(used[u.name], 'справжній працівник є в демо: ' + u.name); });
     assert_(real.length >= 2 || stages.some(function (s) { return s.worker === DEMO_WORKER_NAMES[0]; }), 'з одним працівником — «Демо-працівник»');
-    orders.forEach(function (o) {
+    allDemo.forEach(function (o) {
       var r = recalc_(db_(), o.order_key);
       assert_(r && r.work_sec === o.work_sec && r.wait_sec === o.wait_sec, 'підсумки як у recalc_: ' + o.order_key);
     });
@@ -1044,12 +1050,21 @@ function testDemoBody_() {
     // The dashboard sees it and is told so
     var st = dispatch_('getStats', { from: '2026-12-01', to: '2026-12-16' }, { login: 'test_m', name: 'Тест', role: 'manager' });
     assert_(st.ok && st.data.demo === true && st.data.kpi.donePeriod >= DEMO_COUNT, 'getStats: demo і завершені');
+    var now = dispatch_('getStats', { from: kyivDay_(nowIso_()), to: kyivDay_(nowIso_()) }, { login: 'test_m', name: 'Тест', role: 'manager' });
+    var cur = now.data.current.items.filter(function (i) { return /^2026-12\/Д9(2[6-9]|3\d)$/.test(i.order_key); });
+    assertEq_(cur.length, 6, '«Зараз у роботі»: 2 в роботі + 4 на паузі');
+    assert_(cur.some(function (i) { return i.qty_total === 120 && i.qty_done === 35; }) && cur.some(function (i) { return i.qty_done === 25 && i.qty_total === 25; }) &&
+      cur.some(function (i) { return !i.qty_total; }), '«Зараз у роботі»: 35/120, 25/25 і без кількості');
+    assert_(now.data.current.overdue >= 1, '«Зараз у роботі»: є прострочене');
     // Again: old demo rows are replaced, not doubled
     seedDemoData();
-    assertEq_(readTable_('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); }).length, DEMO_COUNT, 'повторний запуск не подвоює');
+    assertEq_(readTable_('Orders').rows.filter(function (o) { return isDemoRow_('Orders', o); }).length, TOTAL, 'повторний запуск не подвоює');
     var c = clearDemoData();
     cleared = true;
-    assertEq_(c.Orders, DEMO_COUNT, 'видалено замовлень');
+    assertEq_(c.Orders, TOTAL, 'видалено замовлень');
+    DEMO_SHEETS.forEach(function (n) {
+      assertEq_(readTable_(n).rows.filter(function (r) { return isDemoRow_(n, r) || demoKeys_().indexOf(r.order_key) >= 0; }).length, 0, n + ': жодного демо-рядка після видалення');
+    });
     var after = dump();
     Object.keys(before).forEach(function (n) { assert_(before[n] === after[n], 'аркуш ' + n + ' після clearDemoData — як був'); });
     var st2 = dispatch_('getStats', { from: '2026-12-01', to: '2026-12-16' }, { login: 'test_m', name: 'Тест', role: 'manager' });
@@ -1058,6 +1073,65 @@ function testDemoBody_() {
   } finally {
     if (!cleared) { try { clearDemoData(); } catch (e) { Logger.log('testDemo: прибрати демо не вдалося: ' + e.message); } }
   }
+}
+
+/** The «live» demo orders: every state of partial readiness, by the app's rules; nobody can change them. */
+function testDemoLive_(db, live) {
+  function O(n) { return live.filter(function (o) { return o.number === 'Д' + n; })[0]; }
+  function rows(name, key) { return db.t(name).rows.filter(function (r) { return r.order_key === key; }); }
+  function q(o) { return qtyOf_(orderProgress_(db, o)); }
+  function openPause(o) { return rows('Pauses', o.order_key).filter(function (p) { return !p.ended_at; })[0]; }
+  var nowS = nowIso_();
+  live.forEach(function (o) {
+    rows('Stages', o.order_key).concat(rows('Pauses', o.order_key)).concat(rows('Progress', o.order_key)).forEach(function (r) {
+      assert_(String(r.started_at || r.at) <= nowS && (!r.ended_at || r.ended_at <= nowS), 'не в майбутньому: ' + o.number);
+    });
+    var open = rows('Stages', o.order_key).filter(function (s) { return !s.ended_at; });
+    assertEq_(open.length, o.state === 'done' ? 0 : 1, 'відкритих етапів у ' + o.number);
+    assertEq_(rows('Pauses', o.order_key).filter(function (p) { return !p.ended_at; }).length, o.state === 'paused' ? 1 : 0, 'відкритих пауз у ' + o.number);
+    var p = rows('Progress', o.order_key), sum = 0;
+    p.forEach(function (m) { sum += Number(m.delta); assert_(m.total_after === sum && sum >= 0 && sum <= m.qty_total, 'відмітки в межах: ' + o.number); });
+  });
+  // One active order per person: the demo ones go only to the invented workers, one each, and none to a real person.
+  var act = db.t('Orders').rows.filter(function (o) { return o.state === 'in_progress'; });
+  var demoAct = act.filter(function (o) { return isDemoRow_('Orders', o); });
+  assertEq_(demoAct.length, 2, 'демо «в роботі»');
+  demoAct.forEach(function (o) {
+    assert_(o.current_worker_login.indexOf(DEMO_PREFIX) === 0, 'в роботі лише у вигаданого працівника: ' + o.number);
+    assertEq_(act.filter(function (x) { return x.current_worker_login === o.current_worker_login; }).length, 1, 'одне активне на людину: ' + o.current_worker_login);
+  });
+  var a = O(926), b = O(927);
+  assert_(q(a).done === 35 && q(a).total === 120 && rows('Progress', a.order_key).length >= 3 && parseDeadline_(a.deadline, a.month) < kyivDay_(nowS), '№3/№11: 35/120, кілька відміток, прострочене');
+  assert_(q(b).done === 25 && q(b).total === 25 && b.state === 'in_progress', '№5: 25/25 ще в роботі');
+  var p6 = O(929), p7 = O(930), p8 = O(931), p12 = O(932);
+  assert_(p6.state === 'paused' && q(p6).done === 20 && q(p6).total === 50 && openPause(p6).reason === 'Сохне клей', '№6: на паузі 20/50, «Сохне клей»');
+  assert_(p7.state === 'paused' && !q(p7).total && openPause(p7).reason === 'Чекаємо матеріал', '№7: на паузі без кількості');
+  var during = rows('Progress', p8.order_key).filter(function (m) { return m.at > openPause(p8).started_at; });
+  assert_(p8.state === 'paused' && during.length === 1 && during[0].worker === DEMO_WORKER_NAMES[1] && p8.worker !== during[0].worker, '№8: відмітка під час паузи іншим');
+  var reasons = rows('Pauses', p12.order_key).map(function (x) { return x.reason; });
+  assert_(reasons.length >= 3 && reasons.filter(function (r, i) { return reasons.indexOf(r) === i; }).length === reasons.length, '№12: кілька пауз з різними причинами');
+  assert_(q(p12).total === 30 && q(p12).done === 0, '«0/Y»: на паузі 0/30');
+  var d9 = O(933), d10 = O(934), d10b = O(935), d13 = O(936), d14 = O(937);
+  var hand = rows('Pauses', d9.order_key)[0];
+  assert_(d9.state === 'done' && hand.resumed_by && hand.resumed_by !== hand.worker, '№9: продовжено іншим');
+  var pm = rows('Progress', d9.order_key);
+  assert_(pm.some(function (m) { return m.at < hand.started_at; }) && pm.some(function (m) { return m.at > hand.ended_at && m.worker === hand.resumed_by; }), '№9: відмітки до й після');
+  assert_(rows('Progress', d10.order_key).some(function (m) { return m.delta < 0 && m.note; }), '№10: −N з приміткою');
+  var tot = rows('Progress', d10b.order_key).map(function (m) { return m.qty_total; });
+  assert_(tot[0] !== tot[tot.length - 1] && q(d10b).done === q(d10b).total, '№10: змінювали «усього»');
+  assert_(d13.state === 'done' && rows('Progress', d13.order_key).length >= 3 && q(d13).done === q(d13).total, '№13: завершене з історією');
+  assert_(d14.state === 'done' && !rows('Progress', d14.order_key).length, '№14: завершене без кількості');
+  var days = {};
+  live.filter(function (o) { return o.state === 'done'; }).forEach(function (o) { days[kyivDay_(o.finished_at)] = true; });
+  assert_(Object.keys(days).length >= 2, 'завершені рознесені по днях: ' + Object.keys(days).join(', '));
+  // Hidden from the worker app; nobody can change a demo order
+  var w = { login: a.current_worker_login, name: a.worker, role: 'worker' };
+  var bd = dispatch_('getBoard', {}, w);
+  assert_(bd.ok && !bd.data.active && !bd.data.paused.some(function (x) { return x.order_key.indexOf('/Д9') > 0 && isDemoRow_('Orders', findOrder_(db, x.order_key)); }), 'getBoard: демо не видно');
+  var r1 = dispatch_('progress', { order_key: a.order_key, delta: 1, expected: { state: 'in_progress', stage_id: a.current_stage_id }, client_action_id: 'test-demo-' + Utilities.getUuid() }, w);
+  var r2 = dispatch_('resume', { order_key: p6.order_key, client_action_id: 'test-demo-' + Utilities.getUuid() }, { login: 'test_demo_x', name: 'Тест', role: 'worker' });
+  assert_(!r1.ok && r1.error === 'demo' && !r2.ok && r2.error === 'demo', 'дії з демо відхилено: ' + JSON.stringify([r1, r2]).slice(0, 300));
+  assertEq_(q(O(926)).done, 35, 'демо не змінилось');
 }
 
 function testAdmin() {

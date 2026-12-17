@@ -138,6 +138,7 @@ function apiAdminFixProgress_(req, session) {
     var db = db_();
     var o = findOrder_(db, key);
     if (!o || !visibleKey_(key)) fail_('not_found', 'Замовлення не знайдено.');
+    refuseDemo_(o);
     var cur = qtyOf_(orderProgress_(db, o));
     if (cur.total === total && cur.done === done) fail_('validation', 'Нічого не змінено: уже ' + done + '/' + total + '.');
     addProgress_(db, o, done - cur.done, total, 'Виправлення: ' + reason, session.name, nowIso_());
