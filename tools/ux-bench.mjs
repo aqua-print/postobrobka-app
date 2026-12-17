@@ -3,6 +3,7 @@
 //   node tools/ux-bench.mjs                                  — поточна версія
 //   WEB_DIR=<web> APPS_SCRIPT_DIR=<apps-script> node tools/ux-bench.mjs — інша (напр. витягнута з git)
 import { spawn } from 'node:child_process';
+import { launchBrowser } from './browser.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,14 +12,11 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 8791, DBG = 9341, BASE = `http://localhost:${PORT}`;
 const DELAY = process.env.API_DELAY_MS || '2000';
-const browserPath = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p) => fs.existsSync(p));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const procs = [];
 process.on('exit', () => procs.forEach((p) => { try { p.kill(); } catch (e) { /* ок */ } }));
 procs.push(spawn(process.execPath, [path.join(here, 'dev-server.mjs')], { env: { ...process.env, PORT: String(PORT), API_DELAY_MS: DELAY }, stdio: 'ignore' }));
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-ux-'));
-procs.push(spawn(browserPath, ['--headless=new', '--disable-gpu', `--remote-debugging-port=${DBG}`, `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' }));
+procs.push(launchBrowser({ port: DBG, prefix: 'pb-ux-' })); // separate Chromium, password manager off (tools/browser.mjs)
 async function waitHttp(url) { for (let i = 0; i < 150; i++) { try { const r = await fetch(url); if (r.ok) return r; } catch (e) { /* ще ні */ } await sleep(100); } throw new Error(url); }
 await waitHttp(BASE + '/');
 const page = (await (await waitHttp(`http://127.0.0.1:${DBG}/json/list`)).json()).find((t) => t.type === 'page');
